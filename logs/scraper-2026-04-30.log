@@ -6,3 +6,11 @@ ERROR: HTTP 502: 接口请求失败
 URL: https://astera.869765.xyz/
 ERROR: 接口返回不是有效 JSON
 
+[2026-04-30T11:19:08] https://apple.shbs.club/
+URL: https://apple.shbs.club/
+ERROR: HTTP 404: 接口请求失败
+
+[2026-04-30T11:19:38] https://apple.shbs.club/
+URL: https://apple.shbs.club/
+ERROR: HTTP 404: 接口请求失败
+

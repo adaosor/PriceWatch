@@ -24,9 +24,9 @@
     {
       "url": "https://apple.shbs.club/",
       "name": "",
-      "lastRefreshTime": "2026-04-30T11:03:50.823750",
+      "lastRefreshTime": "2026-04-30T11:19:38.704677",
       "refreshStatus": "failed",
-      "lastError": "HTTP 502: 接口请求失败"
+      "lastError": "HTTP 404: 接口请求失败"
     },
     {
       "url": "https://pay.ldxp.cn/shop/XP5BBP4Z",

@@ -75,6 +75,7 @@ def main(page: ft.Page):
     sort_key = ft.Ref[str]()
     sort_asc = {"value": True}
     product_page = {"value": 1}
+    url_status_filter = {"value": "全部"}
     header_refs = {
         "sources": ft.Ref[ft.Text](),
         "products": ft.Ref[ft.Text](),
@@ -229,12 +230,24 @@ def main(page: ft.Page):
             source_ref.current.value = "全部来源"
 
     def render_url_list():
-        url_items = db.get_url_items()
+        status_map = {
+            "全部": "",
+            "成功": "success",
+            "失败": "failed",
+            "刷新中": "refreshing",
+            "待刷新": "idle",
+        }
+        status_filter = status_map.get(url_status_filter["value"], "")
+        all_url_items = db.get_url_items()
+        url_items = [
+            item for item in all_url_items
+            if not status_filter or item.get("refreshStatus", "idle") == status_filter
+        ]
         url_list_container.current.controls.clear()
 
         if not url_items:
             url_list_container.current.controls.append(
-                ft.Text("暂无监控网址", color=ft.Colors.GREY, size=13, italic=True)
+                ft.Text("暂无匹配来源", color=ft.Colors.GREY, size=13, italic=True)
             )
             url_list_container.current.update()
             return
@@ -321,6 +334,10 @@ def main(page: ft.Page):
         url_list_container.current.update()
 
     def create_url_panel():
+        def change_url_status_filter(e):
+            url_status_filter["value"] = e.control.value or "全部"
+            render_url_list()
+
         return ft.Container(
             width=360,
             height=content_height,
@@ -335,6 +352,23 @@ def main(page: ft.Page):
                     ft.IconButton(Icons.REFRESH_ROUNDED, icon_size=18, tooltip="刷新全部", on_click=lambda e: refresh_all_urls()),
                     ft.IconButton(Icons.CLEAR_ALL, icon_size=18, tooltip="清空全部", icon_color=ft.Colors.RED, on_click=lambda e: clear_all_urls())
                 ], spacing=6),
+                ft.Dropdown(
+                    label="刷新状态",
+                    value=url_status_filter["value"],
+                    options=[
+                        ft.dropdown.Option("全部"),
+                        ft.dropdown.Option("成功"),
+                        ft.dropdown.Option("失败"),
+                        ft.dropdown.Option("刷新中"),
+                        ft.dropdown.Option("待刷新"),
+                    ],
+                    height=44,
+                    dense=True,
+                    border_radius=8,
+                    text_size=12,
+                    content_padding=ft.Padding.symmetric(horizontal=10, vertical=4),
+                    on_select=change_url_status_filter,
+                ),
                 ft.Container(
                     expand=True,
                     padding=ft.Padding.only(top=6, bottom=6),
