@@ -1,0 +1,218 @@
+# -*- coding: utf-8 -*-
+"""Monitor data persistence, import, and export."""
+
+from datetime import datetime
+import csv
+import hashlib
+import io
+import json
+import os
+from typing import Dict, List, Optional
+
+from models import DATA_FILE
+
+class DataManager:
+    """数据持久化管理（JSON存储）"""
+    
+    def __init__(self, filepath: str = DATA_FILE):
+        self.filepath = filepath
+        self.data = self._normalize_data(self._load())
+    
+    def _load(self) -> Dict:
+        """加载数据"""
+        if os.path.exists(self.filepath):
+            try:
+                with open(self.filepath, 'r', encoding='utf-8-sig') as f:
+                    return json.load(f)
+            except:
+                pass
+        return {"urls": [], "products": []}
+
+    def _normalize_data(self, data: Dict) -> Dict:
+        """兼容旧版 urls 字符串列表，并升级为可保存自定义名称的结构。"""
+        data.setdefault("urls", [])
+        data.setdefault("products", [])
+
+        normalized_urls = []
+        seen = set()
+        for entry in data["urls"]:
+            if isinstance(entry, dict):
+                url = str(entry.get("url", "")).strip()
+                name = str(entry.get("name", "")).strip()
+                last_refresh = str(entry.get("lastRefreshTime", "")).strip()
+                status = str(entry.get("refreshStatus", "")).strip() or "idle"
+                last_error = str(entry.get("lastError", "")).strip()
+            else:
+                url = str(entry).strip()
+                name = ""
+                last_refresh = ""
+                status = "idle"
+                last_error = ""
+            if not url or url in seen:
+                continue
+            seen.add(url)
+            normalized_urls.append({
+                "url": url,
+                "name": name,
+                "lastRefreshTime": last_refresh,
+                "refreshStatus": status,
+                "lastError": last_error,
+            })
+
+        data["urls"] = normalized_urls
+        for product in data["products"]:
+            if "sourceProductId" not in product:
+                product["sourceProductId"] = self._legacy_source_product_id(product)
+        return data
+
+    def _find_url_entry(self, url: str) -> Optional[Dict]:
+        return next((entry for entry in self.data["urls"] if entry["url"] == url), None)
+
+    def _legacy_source_product_id(self, product: Dict) -> str:
+        raw = f"{product.get('source', '')}|{product.get('name', '')}|{product.get('price', '')}"
+        return hashlib.md5(raw.encode("utf-8")).hexdigest()[:16]
+    
+    def save(self):
+        """保存数据"""
+        with open(self.filepath, 'w', encoding='utf-8') as f:
+            json.dump(self.data, f, ensure_ascii=False, indent=2)
+    
+    def add_url(self, url: str, name: str = "") -> bool:
+        """添加监控网址"""
+        entry = self._find_url_entry(url)
+        if entry:
+            if name.strip():
+                entry["name"] = name.strip()
+                self.save()
+            return False
+        self.data["urls"].append({
+            "url": url,
+            "name": name.strip(),
+            "lastRefreshTime": "",
+            "refreshStatus": "idle",
+            "lastError": "",
+        })
+        self.save()
+        return True
+    
+    def remove_url(self, url: str):
+        """删除监控网址及关联商品"""
+        self.data["urls"] = [entry for entry in self.data["urls"] if entry["url"] != url]
+        self.data["products"] = [p for p in self.data["products"] if p["source"] != url]
+        self.save()
+
+    def set_url_name(self, url: str, name: str):
+        """设置监控网址的自定义名称。"""
+        entry = self._find_url_entry(url)
+        if entry:
+            entry["name"] = name.strip()
+            self.save()
+
+    def update_url_status(self, url: str, status: str, error: str = ""):
+        entry = self._find_url_entry(url)
+        if not entry:
+            return
+        entry["refreshStatus"] = status
+        entry["lastError"] = error.strip()
+        if status in ("success", "failed"):
+            entry["lastRefreshTime"] = datetime.now().isoformat()
+        self.save()
+
+    def get_url_display(self, url: str) -> str:
+        entry = self._find_url_entry(url)
+        if entry and entry.get("name"):
+            return entry["name"]
+        return url
+
+    def get_url_status(self, url: str) -> str:
+        entry = self._find_url_entry(url)
+        return entry.get("refreshStatus", "idle") if entry else "idle"
+
+    def count_products_for_url(self, url: str) -> int:
+        return sum(1 for product in self.data["products"] if product.get("source") == url)
+
+    def get_source_options(self) -> List[Dict]:
+        return [
+            {
+                "url": entry["url"],
+                "label": self.get_url_display(entry["url"]),
+                "count": self.count_products_for_url(entry["url"]),
+            }
+            for entry in self.data["urls"]
+        ]
+    
+    def add_products(self, products: List[Dict]):
+        """添加商品数据"""
+        self.data["products"].extend(products)
+        self.save()
+    
+    def replace_products_for_url(self, url: str, products: List[Dict]):
+        """替换指定网址的商品数据，保留网址本身。"""
+        self.data["products"] = [p for p in self.data["products"] if p["source"] != url]
+        self.data["products"].extend(products)
+        self.save()
+
+    def export_url_csv_text(self) -> str:
+        output = io.StringIO()
+        writer = csv.writer(output)
+        writer.writerow(["name", "url", "product_count", "refresh_status", "last_refresh_time", "last_error"])
+        for entry in self.data["urls"]:
+            url = entry["url"]
+            writer.writerow([
+                entry.get("name", ""),
+                url,
+                self.count_products_for_url(url),
+                entry.get("refreshStatus", "idle"),
+                entry.get("lastRefreshTime", ""),
+                entry.get("lastError", ""),
+            ])
+        return output.getvalue()
+
+    def import_urls_from_text(self, text: str) -> int:
+        added = 0
+        for line in text.splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+
+            name = ""
+            url = ""
+            if "," in line:
+                parts = next(csv.reader([line]))
+                if len(parts) >= 2:
+                    first, second = parts[0].strip(), parts[1].strip()
+                    if first.startswith(("http://", "https://")):
+                        url, name = first, second
+                    else:
+                        name, url = first, second
+            elif "\t" in line:
+                first, second = [part.strip() for part in line.split("\t", 1)]
+                if first.startswith(("http://", "https://")):
+                    url, name = first, second
+                else:
+                    name, url = first, second
+            else:
+                url = line
+
+            if not url.startswith(("http://", "https://")):
+                continue
+            if self.add_url(url, name):
+                added += 1
+        return added
+    
+    def get_urls(self) -> List[str]:
+        return [entry["url"] for entry in self.data["urls"]]
+
+    def get_url_items(self) -> List[Dict]:
+        return [entry.copy() for entry in self.data["urls"]]
+    
+    def get_products(self) -> List[Dict]:
+        return self.data["products"].copy()
+    
+    def clear_all(self):
+        """清空所有数据"""
+        self.data = {"urls": [], "products": []}
+        self.save()
+
+
+# ==================== 网页抓取 ====================
