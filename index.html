@@ -1,0 +1,544 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>商品监控管理台</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+    <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=DM+Sans:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        bg: '#ffffff',
+                        surface: '#ffffff',
+                        surfaceAlt: '#f8fafc',
+                        surfaceHover: '#eef2f7',
+                        border: '#e5e7eb',
+                        borderLight: '#d1d5db',
+                        accent: '#2563eb',
+                        accentHover: '#1d4ed8',
+                        accentDim: 'rgba(37,99,235,0.08)',
+                        danger: '#ef4444',
+                        dangerDim: 'rgba(239,68,68,0.08)',
+                        warning: '#f59e0b',
+                        warningDim: 'rgba(245,158,11,0.10)',
+                        muted: '#6b7280',
+                        txt: '#111827',
+                        txtSec: '#374151',
+                        txtDim: '#6b7280',
+                    },
+                    fontFamily: {
+                        display: ['"Space Grotesk"', 'sans-serif'],
+                        body: ['"DM Sans"', 'sans-serif'],
+                    }
+                }
+            }
+        }
+    </script>
+    <style>
+        * { box-sizing: border-box; }
+        body { font-family: 'DM Sans', sans-serif; background: #ffffff; color: #111827; margin: 0; overflow: hidden; }
+        h1, h2, h3 { font-family: 'Space Grotesk', sans-serif; }
+        ::-webkit-scrollbar { width: 5px; height: 5px; }
+        ::-webkit-scrollbar-track { background: transparent; }
+        ::-webkit-scrollbar-thumb { background: #d1d5db; border-radius: 10px; }
+        ::-webkit-scrollbar-thumb:hover { background: #9ca3af; }
+
+        .top-line { height: 2px; background: linear-gradient(90deg, #2563eb, #16a34a, #2563eb); background-size: 200% 100%; animation: lineShift 4s ease-in-out infinite; }
+        @keyframes lineShift { 0%,100% { background-position: 0% 50%; } 50% { background-position: 100% 50%; } }
+
+        .glow { position: fixed; border-radius: 50%; pointer-events: none; filter: blur(120px); z-index: 0; }
+        .glow-1 { width: 500px; height: 500px; background: rgba(37,99,235,0.035); top: -150px; right: 10%; animation: gFloat 25s ease-in-out infinite; }
+        .glow-2 { width: 400px; height: 400px; background: rgba(14,165,233,0.025); bottom: -100px; left: 20%; animation: gFloat 30s ease-in-out infinite reverse; }
+        @keyframes gFloat { 0%,100% { transform: translate(0,0); } 50% { transform: translate(30px,20px); } }
+
+        .src-item { border-left: 3px solid transparent; transition: all 0.2s ease; }
+        .src-item[data-status="success"] { border-left-color: #16a34a; }
+        .src-item[data-status="failed"] { border-left-color: #ef4444; }
+        .src-item[data-status="refreshing"] { border-left-color: #f59e0b; }
+        .src-item[data-status="pending"] { border-left-color: #9ca3af; }
+        .src-item:hover { background: #f8fafc; }
+        .src-item.selected { background: rgba(37,99,235,0.06); }
+
+        .pulse-dot { width: 6px; height: 6px; border-radius: 50%; background: #f59e0b; display: inline-block; animation: pulse 1.2s ease-in-out infinite; }
+        @keyframes pulse { 0%,100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.4; transform: scale(0.7); } }
+
+        .modal-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.6); backdrop-filter: blur(4px); z-index: 100; display: none; align-items: center; justify-content: center; }
+        .modal-overlay.active { display: flex; }
+        .modal-box { background: #ffffff; border: 1px solid #e5e7eb; border-radius: 16px; padding: 32px; max-width: 520px; width: 90%; max-height: 80vh; overflow-y: auto; animation: modalIn 0.25s ease-out; }
+        @keyframes modalIn { from { opacity: 0; transform: scale(0.95) translateY(10px); } to { opacity: 1; transform: scale(1) translateY(0); } }
+
+        .toast-item { padding: 12px 20px; border-radius: 10px; font-size: 14px; color: #111827; animation: toastIn 0.3s ease-out; display: flex; align-items: center; gap: 10px; box-shadow: 0 8px 32px rgba(0,0,0,0.3); }
+        .toast-item.success { background: #ecfdf5; border: 1px solid #bbf7d0; }
+        .toast-item.error { background: #fef2f2; border: 1px solid #fecaca; }
+        .toast-item.warning { background: #fffbeb; border: 1px solid #fde68a; }
+        .toast-item.info { background: #eff6ff; border: 1px solid #bfdbfe; }
+        @keyframes toastIn { from { opacity: 0; transform: translateX(40px); } to { opacity: 1; transform: translateX(0); } }
+        .toast-item.out { animation: toastOut 0.3s ease-in forwards; }
+        @keyframes toastOut { to { opacity: 0; transform: translateX(40px); } }
+
+        .tbl-row { transition: background 0.15s; }
+        .tbl-row:hover { background: rgba(37,99,235,0.04); }
+        .tbl-row:nth-child(even) { background: #f9fafb; }
+        .tbl-row:nth-child(even):hover { background: rgba(37,99,235,0.04); }
+
+        .tab-btn { padding: 6px 14px; border-radius: 8px; font-size: 13px; font-weight: 500; cursor: pointer; transition: all 0.2s; border: 1px solid transparent; color: #8b90ab; background: transparent; }
+        .tab-btn:hover { color: #111827; background: #f3f4f6; }
+        .tab-btn.active { color: #2563eb; background: rgba(37,99,235,0.08); border-color: rgba(37,99,235,0.2); }
+
+        .btn { padding: 8px 16px; border-radius: 8px; font-size: 13px; font-weight: 500; cursor: pointer; transition: all 0.2s; border: 1px solid transparent; display: inline-flex; align-items: center; gap: 6px; }
+        .btn-primary { background: #2563eb; color: #ffffff; border-color: #2563eb; }
+        .btn-primary:hover { background: #1d4ed8; box-shadow: 0 8px 20px rgba(37,99,235,0.16); }
+        .btn-ghost { background: #ffffff; color: #4b5563; border-color: #e5e7eb; }
+        .btn-ghost:hover { color: #111827; border-color: #d1d5db; background: #f9fafb; }
+        .btn-danger { background: rgba(239,68,68,0.08); color: #ef4444; border-color: rgba(239,68,68,0.18); }
+        .btn-danger:hover { background: rgba(239,68,68,0.14); }
+        .btn-sm { padding: 4px 10px; font-size: 12px; }
+
+        .input { background: #ffffff; border: 1px solid #d1d5db; border-radius: 8px; padding: 8px 12px; color: #111827; font-size: 13px; font-family: 'DM Sans', sans-serif; transition: border-color 0.2s; outline: none; width: 100%; }
+        .input:focus { border-color: #2563eb; box-shadow: 0 0 0 2px rgba(37,99,235,0.12); }
+        .input::placeholder { color: #9ca3af; }
+        select.input { cursor: pointer; appearance: none; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%236b7280' stroke-width='2'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 10px center; padding-right: 30px; }
+
+        .badge { padding: 3px 10px; border-radius: 20px; font-size: 11px; font-weight: 600; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+        .badge-success { background: rgba(22,163,74,0.10); color: #16a34a; }
+        .badge-failed { background: rgba(239,68,68,0.08); color: #ef4444; }
+        .badge-refreshing { background: rgba(245,158,11,0.10); color: #d97706; }
+        .badge-pending { background: rgba(107,114,128,0.10); color: #6b7280; }
+        .badge-instock { background: rgba(22,163,74,0.10); color: #16a34a; }
+        .badge-outstock { background: rgba(239,68,68,0.08); color: #ef4444; }
+        .badge-lowstock { background: rgba(245,158,11,0.10); color: #d97706; }
+
+        .empty-state { display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 60px 20px; color: #9ca3af; }
+        .empty-state i { font-size: 48px; margin-bottom: 16px; opacity: 0.4; }
+
+        .fade-in { animation: fadeIn 0.5s ease-out; }
+        @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+
+        /* 排序表头 */
+        .sort-th { cursor: pointer; user-select: none; transition: color 0.2s; }
+        .sort-th:hover { color: #2563eb !important; }
+        .sort-th .sort-icon { font-size: 10px; margin-left: 4px; opacity: 0.3; transition: opacity 0.2s, transform 0.2s; }
+        .sort-th.active .sort-icon { opacity: 1; color: #2563eb; }
+        .sort-th.active.desc .sort-icon { transform: rotate(180deg); }
+
+        @media (prefers-reduced-motion: reduce) {
+            *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+        }
+    </style>
+</head>
+<body class="h-full">
+    <div class="glow glow-1"></div>
+    <div class="glow glow-2"></div>
+
+    <div id="toast-container" class="fixed top-4 right-4 z-[200] flex flex-col gap-2" style="pointer-events:none;"></div>
+
+    <div id="modal-overlay" class="modal-overlay" onclick="if(event.target===this)hideModal()">
+        <div class="modal-box" id="modal-box"></div>
+    </div>
+
+    <div class="flex flex-col h-full relative z-10 fade-in">
+        <div class="top-line"></div>
+        <div class="flex flex-1 min-h-0">
+            <aside class="w-[370px] min-w-[370px] flex flex-col border-r border-border bg-surface">
+                <div class="p-5 pb-4">
+                    <h1 class="text-lg font-bold tracking-tight mb-1">商品监控管理台</h1>
+                    <p class="text-xs text-txtDim mb-4">管理监控来源，抓取商品数据</p>
+                    <div class="flex flex-wrap gap-2">
+                        <button class="btn btn-primary btn-sm" onclick="showModal('add')"><i class="fa-solid fa-plus text-[10px]"></i>添加来源</button>
+                        <button class="btn btn-ghost btn-sm" onclick="showModal('import')"><i class="fa-solid fa-file-import text-[10px]"></i>批量导入</button>
+                        <button class="btn btn-ghost btn-sm" onclick="exportSources()"><i class="fa-solid fa-download text-[10px]"></i>导出</button>
+                        <button class="btn btn-ghost btn-sm" onclick="showModal('logs')"><i class="fa-solid fa-scroll text-[10px]"></i>日志</button>
+                    </div>
+                </div>
+                <div class="px-5 pb-3 flex gap-1.5 flex-wrap" id="source-tabs"></div>
+                <div class="flex-1 min-h-0 overflow-y-auto px-3 pb-2" id="source-list"></div>
+                <div class="px-5 py-3 border-t border-border text-xs text-txtDim flex justify-between" id="source-stats"></div>
+            </aside>
+
+            <main class="flex-1 flex flex-col min-w-0 bg-bg">
+                <div class="p-5 pb-3 flex items-center justify-between flex-wrap gap-3">
+                    <div class="flex items-center gap-3">
+                        <h2 class="text-lg font-bold tracking-tight">商品列表</h2>
+                        <span id="product-count" class="badge badge-success text-xs"></span>
+                    </div>
+                    <button class="btn btn-primary btn-sm" onclick="refreshAll()">
+                        <i class="fa-solid fa-arrows-rotate text-[10px]"></i>批量刷新
+                    </button>
+                </div>
+                <div class="px-5 pb-3">
+                    <div class="grid grid-cols-2 lg:grid-cols-4 xl:grid-cols-6 gap-2">
+                        <select class="input" id="f-source" onchange="onProductFilterChange()">
+                            <option value="">全部来源</option>
+                        </select>
+                        <select class="input" id="f-stock" onchange="onProductFilterChange()">
+                            <option value="">库存状态</option>
+                            <option value="in_stock">有货</option>
+                            <option value="low_stock">库存低</option>
+                            <option value="out_of_stock">缺货</option>
+                        </select>
+                        <select class="input" id="f-update-time" onchange="onProductFilterChange()">
+                            <option value="">更新时间</option>
+                            <option value="today">今天</option>
+                            <option value="3days">最近3天</option>
+                            <option value="7days">最近7天</option>
+                            <option value="30days">最近30天</option>
+                        </select>
+                        <input type="number" class="input" id="f-price-min" placeholder="最低价" oninput="onProductFilterChange()" min="0">
+                        <input type="number" class="input" id="f-price-max" placeholder="最高价" oninput="onProductFilterChange()" min="0">
+                        <div class="relative">
+                            <input type="text" class="input pr-8" id="f-keyword" placeholder="搜索关键词" oninput="onProductFilterChange()">
+                            <i class="fa-solid fa-magnifying-glass absolute right-3 top-1/2 -translate-y-1/2 text-txtDim text-xs"></i>
+                        </div>
+                    </div>
+                    <div class="flex justify-end mt-2">
+                        <button class="text-xs text-muted hover:text-txtSec transition-colors cursor-pointer" onclick="resetProductFilters()">
+                            <i class="fa-solid fa-rotate-left mr-1"></i>重置筛选
+                        </button>
+                    </div>
+                </div>
+                <div class="flex-1 min-h-0 overflow-auto px-5" id="product-table-wrap"></div>
+                <div class="px-5 py-3 border-t border-border flex items-center justify-between" id="pagination-bar"></div>
+            </main>
+        </div>
+    </div>
+
+    <script>
+    const PAGE_SIZE = 15;
+    let state = {
+        sources: [],
+        products: [],
+        logs: [],
+        sourceFilter: 'all',
+        selectedSourceId: null,
+        productPage: 1,
+        priceSort: ''
+    };
+
+    function uid() { return Date.now().toString(36) + Math.random().toString(36).substr(2, 9); }
+    function formatPrice(p) { return '¥'+Number(p || 0).toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2}); }
+    function escapeHtml(s) { const d=document.createElement('div'); d.textContent=s ?? ''; return d.innerHTML; }
+    function isValidUrl(s) { try { new URL(s); return true; } catch { return false; } }
+    function statusLabel(s) { return {success:'成功',failed:'失败',refreshing:'刷新中',pending:'待刷新',idle:'待刷新'}[s]||s; }
+    function stockLabel(s) { return {in_stock:'有货',out_of_stock:'缺货',low_stock:'库存低'}[s]||s; }
+    function normalizeTime(s) { return (s || '').replace('T', ' ').slice(0, 19); }
+
+    async function api(path, options={}) {
+        const init = { headers: { 'Content-Type': 'application/json' }, ...options };
+        if (init.body && typeof init.body !== 'string') init.body = JSON.stringify(init.body);
+        const res = await fetch(path, init);
+        const text = await res.text();
+        let data = {};
+        try { data = text ? JSON.parse(text) : {}; } catch { data = {}; }
+        if (!res.ok || data.ok === false) throw new Error(data.error || `请求失败: ${res.status}`);
+        return data;
+    }
+
+    function applyData(data) {
+        state.sources = data.sources || [];
+        state.products = data.products || [];
+        state.logs = data.logs || [];
+    }
+
+    async function loadData() {
+        try {
+            const data = await api('/api/data');
+            applyData(data);
+        } catch (e) {
+            toast('无法连接本地后端，请用 python server.py 启动', 'error');
+        }
+    }
+
+    function saveData() {}
+
+    function toast(msg, type='info') {
+        const c = document.getElementById('toast-container');
+        const icons = { success:'fa-circle-check', error:'fa-circle-xmark', warning:'fa-triangle-exclamation', info:'fa-circle-info' };
+        const el = document.createElement('div');
+        el.className = `toast-item ${type}`;
+        el.innerHTML = `<i class="fa-solid ${icons[type]||icons.info}"></i><span>${escapeHtml(msg)}</span>`;
+        c.appendChild(el);
+        setTimeout(() => { el.classList.add('out'); setTimeout(()=>el.remove(),300); }, 3500);
+    }
+
+    function showModal(type, data) {
+        const overlay = document.getElementById('modal-overlay');
+        const box = document.getElementById('modal-box');
+        let html = '';
+        if (type === 'add' || type === 'edit') {
+            const isEdit = type === 'edit';
+            html = `
+                <div class="flex items-center justify-between mb-6">
+                    <h3 class="text-xl font-bold">${isEdit?'编辑来源':'添加来源'}</h3>
+                    <button onclick="hideModal()" class="text-muted hover:text-txt"><i class="fa-solid fa-xmark"></i></button>
+                </div>
+                <div class="space-y-4">
+                    <div>
+                        <label class="block text-sm text-txtSec mb-2">来源名称</label>
+                        <input id="modal-name" class="input" placeholder="可留空，默认显示网址" value="${escapeHtml(data?.name||'')}">
+                    </div>
+                    <div>
+                        <label class="block text-sm text-txtSec mb-2">来源网址</label>
+                        <input id="modal-url" class="input" placeholder="https://example.com/shop" value="${escapeHtml(data?.url||'')}">
+                    </div>
+                    <div class="flex justify-end gap-3 pt-4">
+                        <button class="btn btn-ghost" onclick="hideModal()">取消</button>
+                        <button class="btn btn-primary" onclick="${isEdit?`submitEdit('${data.id}')`:'submitAdd()'}">${isEdit?'保存':'添加'}</button>
+                    </div>
+                </div>`;
+        } else if (type === 'import') {
+            html = `
+                <div class="flex items-center justify-between mb-6">
+                    <h3 class="text-xl font-bold">批量导入来源</h3>
+                    <button onclick="hideModal()" class="text-muted hover:text-txt"><i class="fa-solid fa-xmark"></i></button>
+                </div>
+                <textarea id="modal-import-text" class="input min-h-[220px]" placeholder="每行一个网址，或：名称,网址"></textarea>
+                <p class="text-xs text-txtDim mt-3">支持格式：网址；名称,网址；名称&lt;Tab&gt;网址。重复网址会自动跳过。</p>
+                <div class="flex justify-end gap-3 pt-6">
+                    <button class="btn btn-ghost" onclick="hideModal()">取消</button>
+                    <button class="btn btn-primary" onclick="submitImport()">导入</button>
+                </div>`;
+        } else if (type === 'logs') {
+            const logHtml = state.logs.length === 0
+                ? '<div class="empty-state"><i class="fa-solid fa-clipboard-list"></i><p>暂无日志记录</p></div>'
+                : state.logs.map(l => `
+                    <div class="p-4 rounded-lg bg-bg border border-border mb-3">
+                        <div class="text-xs text-txtDim mb-2">${escapeHtml(normalizeTime(l.time))}</div>
+                        <div class="text-sm text-txtSec mb-1"><i class="fa-solid fa-store mr-1"></i>${escapeHtml(l.sourceName)}</div>
+                        <div class="text-xs text-txtDim mb-2 break-all"><i class="fa-solid fa-link mr-1"></i>${escapeHtml(l.url)}</div>
+                        <div class="text-sm text-danger">${escapeHtml(l.reason)}</div>
+                    </div>`).join('');
+            html = `
+                <div class="flex items-center justify-between mb-6">
+                    <h3 class="text-xl font-bold">错误日志</h3>
+                    <button onclick="hideModal()" class="text-muted hover:text-txt"><i class="fa-solid fa-xmark"></i></button>
+                </div>
+                <div class="max-h-[50vh] overflow-y-auto">${logHtml}</div>
+                <div class="flex justify-end gap-3 pt-4">
+                    <button class="btn btn-danger" onclick="clearLogs()">清空日志</button>
+                </div>`;
+        } else if (type === 'delete-confirm') {
+            html = `
+                <div class="flex items-center gap-3 mb-4 text-danger"><i class="fa-solid fa-triangle-exclamation text-2xl"></i><h3 class="text-xl font-bold">确认删除</h3></div>
+                <p class="text-txtSec mb-2">确定要删除「${escapeHtml(data.name)}」吗？</p>
+                <p class="text-xs text-txtDim mb-6">关联商品数据也会一并删除。</p>
+                <div class="flex justify-end gap-3">
+                    <button class="btn btn-ghost" onclick="hideModal()">取消</button>
+                    <button class="btn btn-danger" onclick="confirmDelete('${data.id}')">删除</button>
+                </div>`;
+        }
+        box.innerHTML = html;
+        overlay.classList.add('active');
+        setTimeout(() => { const fi = box.querySelector('input,textarea'); if(fi) fi.focus(); }, 100);
+    }
+    function hideModal() { document.getElementById('modal-overlay').classList.remove('active'); }
+
+    function renderSourceTabs() {
+        const tabs = document.getElementById('source-tabs');
+        const counts = { all: state.sources.length };
+        ['success','failed','refreshing'].forEach(s => counts[s] = state.sources.filter(x => x.status === s).length);
+        const items = [['all','全部',counts.all],['success','成功',counts.success],['failed','失败',counts.failed],['refreshing','刷新中',counts.refreshing]];
+        tabs.innerHTML = items.map(([k,l,c]) => `<button class="tab-btn ${state.sourceFilter===k?'active':''}" onclick="setSourceFilter('${k}')">${l} <span class="ml-0.5 opacity-60">${c}</span></button>`).join('');
+    }
+
+    function renderSourceList() {
+        const list = document.getElementById('source-list');
+        const filtered = state.sourceFilter === 'all' ? state.sources : state.sources.filter(s => s.status === state.sourceFilter);
+        if (filtered.length === 0) { list.innerHTML = '<div class="empty-state"><i class="fa-solid fa-satellite-dish"></i><p>暂无匹配的监控来源</p></div>'; return; }
+        list.innerHTML = filtered.map(s => {
+            const pCount = state.products.filter(p => p.sourceId === s.id).length;
+            const isSelected = state.selectedSourceId === s.id;
+            const statusBadge = s.status === 'refreshing'
+                ? `<span class="badge badge-refreshing"><span class="pulse-dot"></span>刷新中</span>`
+                : `<span class="badge badge-${s.status}">${statusLabel(s.status)}</span>`;
+            return `
+                <div class="src-item rounded-lg px-3 py-3 mb-1.5 cursor-pointer ${isSelected?'selected':''}" data-status="${s.status}" onclick="selectSource('${s.id}')">
+                    <div class="flex items-start justify-between gap-2 mb-1.5">
+                        <div class="min-w-0">
+                            <div class="font-semibold text-sm truncate" title="${escapeHtml(s.name)}">${escapeHtml(s.name)}</div>
+                            <div class="text-xs text-txtDim truncate mt-0.5" title="${escapeHtml(s.url)}">${escapeHtml(s.url)}</div>
+                        </div>
+                        ${statusBadge}
+                    </div>
+                    ${s.failReason ? `<div class="text-xs text-danger/80 mb-2 truncate" title="${escapeHtml(s.failReason)}"><i class="fa-solid fa-circle-exclamation mr-1"></i>${escapeHtml(s.failReason)}</div>` : ''}
+                    <div class="flex items-center justify-between mt-2">
+                        <div class="flex items-center gap-3 text-xs text-txtDim">
+                            <span><i class="fa-solid fa-box mr-1"></i>${pCount}</span>
+                            ${s.lastRefresh ? `<span><i class="fa-regular fa-clock mr-1"></i>${escapeHtml(normalizeTime(s.lastRefresh).slice(0,10))}</span>` : ''}
+                        </div>
+                        <div class="flex items-center gap-1" onclick="event.stopPropagation()">
+                            ${s.status !== 'refreshing' ? `<button class="btn btn-ghost btn-sm px-2 py-1" onclick="refreshSource('${s.id}')" title="刷新"><i class="fa-solid fa-arrows-rotate text-[11px]"></i></button>` : ''}
+                            <button class="btn btn-ghost btn-sm px-2 py-1" onclick="showModal('edit', state.sources.find(x=>x.id==='${s.id}'))" title="编辑"><i class="fa-solid fa-pen text-[11px]"></i></button>
+                            <button class="btn btn-ghost btn-sm px-2 py-1 hover:!text-danger hover:!border-danger/30" onclick="showModal('delete-confirm', state.sources.find(x=>x.id==='${s.id}'))" title="删除"><i class="fa-solid fa-trash-can text-[11px]"></i></button>
+                            <a href="${escapeHtml(s.url)}" target="_blank" rel="noopener" class="btn btn-ghost btn-sm px-2 py-1" title="打开网址"><i class="fa-solid fa-arrow-up-right-from-square text-[11px]"></i></a>
+                        </div>
+                    </div>
+                </div>`;
+        }).join('');
+    }
+
+    function renderSourceStats() {
+        const el = document.getElementById('source-stats');
+        const total = state.sources.length;
+        const success = state.sources.filter(s => s.status === 'success').length;
+        const failed = state.sources.filter(s => s.status === 'failed').length;
+        el.innerHTML = `<span>共 ${total} 个来源</span><span><span class="text-accent">${success} 成功</span> / <span class="text-danger">${failed} 失败</span> / ${state.products.length} 商品</span>`;
+    }
+
+    function renderSourceDropdown() {
+        const sel = document.getElementById('f-source');
+        const cv = sel.value;
+        sel.innerHTML = '<option value="">全部来源</option>' + state.sources.map(s => `<option value="${s.id}" ${s.id===cv?'selected':''}>${escapeHtml(s.name)}</option>`).join('');
+    }
+
+    function getFilteredProducts() {
+        const f = {
+            source: document.getElementById('f-source').value,
+            stock: document.getElementById('f-stock').value,
+            updateTime: document.getElementById('f-update-time').value,
+            min: parseFloat(document.getElementById('f-price-min').value),
+            max: parseFloat(document.getElementById('f-price-max').value),
+            keyword: document.getElementById('f-keyword').value.trim().toLowerCase(),
+        };
+        const nowMs = Date.now();
+        let result = state.products.filter(p => {
+            if (f.source && p.sourceId !== f.source) return false;
+            if (f.stock && p.stockStatus !== f.stock) return false;
+            if (!Number.isNaN(f.min) && Number(p.price) < f.min) return false;
+            if (!Number.isNaN(f.max) && Number(p.price) > f.max) return false;
+            if (f.updateTime) {
+                const pt = new Date(String(p.updateTime || '').replace(/-/g,'/').replace('T',' ')).getTime();
+                const days = {today:1,'3days':3,'7days':7,'30days':30};
+                if (!pt || nowMs - pt > (days[f.updateTime]||999)*86400000) return false;
+            }
+            if (f.keyword && !p.name.toLowerCase().includes(f.keyword) && !p.sourceName.toLowerCase().includes(f.keyword)) return false;
+            return true;
+        });
+        if (state.priceSort === 'asc') result.sort((a,b)=>a.price-b.price);
+        if (state.priceSort === 'desc') result.sort((a,b)=>b.price-a.price);
+        return result;
+    }
+
+    function renderProductTable() {
+        const wrap = document.getElementById('product-table-wrap');
+        const filtered = getFilteredProducts();
+        document.getElementById('product-count').textContent = filtered.length + ' 件';
+        const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+        if (state.productPage > totalPages) state.productPage = totalPages;
+        const start = (state.productPage - 1) * PAGE_SIZE;
+        const pageItems = filtered.slice(start, start + PAGE_SIZE);
+        if (pageItems.length === 0) { wrap.innerHTML = '<div class="empty-state"><i class="fa-solid fa-box-open"></i><p>暂无匹配商品</p></div>'; renderPagination(0,1); return; }
+        const sortClass = state.priceSort ? 'active' + (state.priceSort === 'desc' ? ' desc' : '') : '';
+        wrap.innerHTML = `
+            <table class="w-full text-sm">
+                <thead class="sticky top-0 bg-bg z-10">
+                    <tr class="text-left text-txtSec border-b border-border">
+                        <th class="py-3 pr-4 font-medium">商品名称</th>
+                        <th class="py-3 pr-4 font-medium sort-th ${sortClass}" onclick="togglePriceSort()" title="点击切换价格排序">价格 <i class="fa-solid fa-arrow-up sort-icon"></i></th>
+                        <th class="py-3 pr-4 font-medium">库存</th>
+                        <th class="py-3 pr-4 font-medium">来源</th>
+                        <th class="py-3 pr-4 font-medium">更新时间</th>
+                        <th class="py-3 font-medium text-center">操作</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    ${pageItems.map(p => `
+                        <tr class="tbl-row border-b border-border/60">
+                            <td class="py-3 pr-4"><div class="truncate max-w-[340px]" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</div></td>
+                            <td class="py-3 pr-4 font-medium text-accent whitespace-nowrap">${formatPrice(p.price)}</td>
+                            <td class="py-3 pr-4"><span class="badge badge-${p.stockStatus==='in_stock'?'instock':p.stockStatus==='out_of_stock'?'outstock':'lowstock'}">${stockLabel(p.stockStatus)}</span></td>
+                            <td class="py-3 pr-4"><div class="truncate max-w-[160px] text-txtSec" title="${escapeHtml(p.sourceName)}">${escapeHtml(p.sourceName)}</div></td>
+                            <td class="py-3 pr-4 text-txtDim text-xs whitespace-nowrap">${escapeHtml(normalizeTime(p.updateTime))}</td>
+                            <td class="py-3 text-center">
+                                <a href="${escapeHtml(p.sourceUrl)}" target="_blank" rel="noopener" class="text-muted hover:text-accent transition-colors" title="打开来源网址"><i class="fa-solid fa-arrow-up-right-from-square"></i></a>
+                            </td>
+                        </tr>`).join('')}
+                </tbody>
+            </table>`;
+        renderPagination(filtered.length, totalPages);
+    }
+
+    function togglePriceSort() {
+        if (state.priceSort === '') state.priceSort = 'desc';
+        else if (state.priceSort === 'desc') state.priceSort = 'asc';
+        else state.priceSort = '';
+        state.productPage = 1;
+        renderProductTable();
+    }
+
+    function renderPagination(total, totalPages) {
+        const bar = document.getElementById('pagination-bar');
+        if (total === 0) { bar.innerHTML = ''; return; }
+        const start = (state.productPage-1)*PAGE_SIZE+1;
+        const end = Math.min(state.productPage*PAGE_SIZE, total);
+        let pagesHtml = '';
+        if (totalPages <= 7) for (let i=1;i<=totalPages;i++) pagesHtml += pageBtn(i);
+        else {
+            pagesHtml += pageBtn(1);
+            if (state.productPage > 3) pagesHtml += '<span class="text-txtDim px-1">...</span>';
+            const s = Math.max(2, state.productPage-1), e = Math.min(totalPages-1, state.productPage+1);
+            for (let i=s;i<=e;i++) pagesHtml += pageBtn(i);
+            if (state.productPage < totalPages-2) pagesHtml += '<span class="text-txtDim px-1">...</span>';
+            pagesHtml += pageBtn(totalPages);
+        }
+        bar.innerHTML = `<span class="text-xs text-txtDim">显示 ${start}-${end}，共 ${total} 条</span><div class="flex items-center gap-1"><button class="btn btn-ghost btn-sm px-2 py-1 ${state.productPage<=1?'opacity-30 pointer-events-none':''}" onclick="goPage(${state.productPage-1})"><i class="fa-solid fa-chevron-left text-[10px]"></i></button>${pagesHtml}<button class="btn btn-ghost btn-sm px-2 py-1 ${state.productPage>=totalPages?'opacity-30 pointer-events-none':''}" onclick="goPage(${state.productPage+1})"><i class="fa-solid fa-chevron-right text-[10px]"></i></button></div>`;
+    }
+    function pageBtn(n) { return `<button class="btn btn-sm px-2.5 py-1 ${n===state.productPage?'btn-primary':'btn-ghost'}" onclick="goPage(${n})">${n}</button>`; }
+
+    function render() { renderSourceTabs(); renderSourceList(); renderSourceStats(); renderSourceDropdown(); renderProductTable(); }
+    function setSourceFilter(f) { state.sourceFilter = f; renderSourceTabs(); renderSourceList(); }
+    function selectSource(id) { state.selectedSourceId = state.selectedSourceId === id ? null : id; document.getElementById('f-source').value = state.selectedSourceId || ''; state.productPage = 1; renderSourceList(); renderProductTable(); }
+    function onProductFilterChange() { state.productPage = 1; state.selectedSourceId = document.getElementById('f-source').value || null; renderSourceList(); renderProductTable(); }
+    function resetProductFilters() { ['f-source','f-stock','f-update-time','f-price-min','f-price-max','f-keyword'].forEach(id=>document.getElementById(id).value=''); state.selectedSourceId = null; state.priceSort = ''; state.productPage = 1; renderSourceList(); renderProductTable(); }
+    function goPage(n) { const totalPages = Math.max(1, Math.ceil(getFilteredProducts().length / PAGE_SIZE)); if (n < 1 || n > totalPages) return; state.productPage = n; renderProductTable(); document.getElementById('product-table-wrap').scrollTop = 0; }
+
+    async function submitAdd() {
+        const name = document.getElementById('modal-name').value.trim();
+        const url = document.getElementById('modal-url').value.trim();
+        if (!url) { toast('请输入来源网址','warning'); return; }
+        if (!isValidUrl(url)) { toast('网址格式不正确','error'); return; }
+        try {
+            const res = await api('/api/sources', {method:'POST', body:{name, url}});
+            applyData(res.data);
+            hideModal();
+            render();
+            if (!res.created) toast('来源已存在','info');
+            else if (res.refreshOk) toast('来源已添加并刷新成功','success');
+            else toast(`来源已添加，自动刷新失败：${res.refreshError || '未识别到商品信息'}`,'warning');
+        }
+        catch(e) { toast(e.message,'error'); }
+    }
+
+    async function submitEdit(id) {
+        const name = document.getElementById('modal-name').value.trim();
+        const url = document.getElementById('modal-url').value.trim();
+        if (!url) { toast('请输入来源网址','warning'); return; }
+        if (!isValidUrl(url)) { toast('网址格式不正确','error'); return; }
+        try { const res = await api('/api/sources', {method:'PUT', body:{id, name, url}}); applyData(res.data); hideModal(); render(); toast('来源已更新','success'); }
+        catch(e) { toast(e.message,'error'); }
+    }
+
+    async function confirmDelete(id) { try { const res = await api('/api/sources', {method:'DELETE', body:{id}}); applyData(res.data); hideModal(); render(); toast('来源已删除','success'); } catch(e) { toast(e.message,'error'); } }
+
+    async function refreshSource(id) {
+        const source = state.sources.find(s => s.id === id);
+        if (!source || source.status === 'refreshing') return;
+        source.status = 'refreshing'; source.failReason = ''; render();
+        try { const res = await api('/api/refresh', {method:'POST', body:{id}}); applyData(res.data); render(); toast(res.ok ? `「${source.name}」刷新成功` : `「${source.name}」刷新失败`, res.ok ? 'success' : 'error'); }
+        catch(e) { toast(e.message,'error'); await init(); }
+    }
+
+    async function refreshAll() { try { toast('开始批量刷新...','info'); const res = await api('/api/refresh_all', {method:'POST', body:{}}); applyData(res.data); render(); const ok = (res.results||[]).filter(x=>x.ok).length; toast(`批量刷新完成：成功 ${ok}，失败 ${(res.results||[]).length-ok}`,'success'); } catch(e) { toast(e.message,'error'); } }
+    async function submitImport() { const text = document.getElementById('modal-import-text').value.trim(); if (!text) { toast('请输入导入内容','warning'); return; } try { const res = await api('/api/import', {method:'POST', body:{text}}); applyData(res.data); hideModal(); render(); toast(`成功导入 ${res.added || 0} 个来源`,'success'); } catch(e) { toast(e.message,'error'); } }
+    function exportSources() { window.location.href = '/api/export'; }
+    async function clearLogs() { try { const res = await api('/api/logs/clear', {method:'POST', body:{}}); applyData(res.data); showModal('logs'); toast('日志已清空','success'); } catch(e) { toast(e.message,'error'); } }
+
+    document.addEventListener('keydown', e => { if (e.key === 'Escape') hideModal(); if ((e.ctrlKey||e.metaKey) && e.key === 'n') { e.preventDefault(); showModal('add'); } });
+    async function init() { await loadData(); render(); }
+    init();
+    </script>
+</body>
+</html>

@@ -2,27 +2,60 @@
 
 一个基于 Flet 的桌面商品监控工具，用于维护监控来源网址、抓取商品列表、筛选商品状态，并记录抓取失败日志。
 
-## 启动
+## 启动 Web 前端
+
+现在推荐使用 `index.html` 作为前端，通过本地 Python API 提供数据和抓取能力：
 
 在项目目录运行：
 
 ```powershell
 cd D:\data\opencode\webtest
-python .\felt.py
+python .\server.py
+```
+
+然后在浏览器打开：
+
+```text
+http://127.0.0.1:8000
 ```
 
 如果系统默认 `python` 不是项目使用的环境，可以指定 Python 路径：
 
 ```powershell
-D:\aaarj\python\python.exe .\felt.py
+D:\aaarj\python\python.exe .\server.py
 ```
+
+`felt.py` 仍保留为旧版 Flet 桌面入口，但当前建议使用 `server.py + index.html`。
+
+## 打包成本地 Web 服务 EXE
+
+项目已提供打包脚本：
+
+```powershell
+cd D:\data\opencode\webtest
+powershell -ExecutionPolicy Bypass -File .\build_exe.ps1
+```
+
+打包完成后会生成：
+
+```text
+dist\ProductMonitorServer.exe
+```
+
+运行 `ProductMonitorServer.exe` 后，在浏览器打开：
+
+```text
+http://127.0.0.1:8000
+```
+
+首次运行时，如果 exe 同目录没有 `monitor_data.json`，程序会从打包内置数据复制一份；之后的数据和日志会保存在 exe 同目录，方便备份和迁移。
 
 ## 主要功能
 
 - 添加、删除、编辑监控来源网址
 - 为监控来源设置自定义名称
 - 单个刷新或批量刷新监控来源
-- 按刷新状态筛选监控来源：全部、成功、失败、刷新中、待刷新
+- 按刷新状态筛选监控来源：全部、成功、失败、刷新中
 - 展示商品名称、价格、库存状态、来源网址、更新时间
 - 商品列表支持来源、库存状态、来源状态、更新时间、价格区间、关键词筛选
 - 商品列表分页显示
@@ -34,7 +67,9 @@ D:\aaarj\python\python.exe .\felt.py
 
 ```text
 webtest/
-├─ felt.py              # 应用入口
+├─ felt.py              # 旧版 Flet 桌面入口
+├─ server.py            # index.html 本地后端服务和 API
+├─ index.html           # Web 前端页面
 ├─ ui.py                # Flet 界面和交互逻辑
 ├─ data_manager.py      # 数据读写、导入导出、来源状态管理
 ├─ scraper.py           # 商品抓取和页面解析逻辑
@@ -141,7 +176,7 @@ page.window.min_height = 860
 修改代码后可以运行：
 
 ```powershell
-python -m py_compile .\felt.py .\models.py .\data_manager.py .\scraper.py .\ui.py
+python -m py_compile .\server.py .\felt.py .\models.py .\data_manager.py .\scraper.py .\ui.py
 ```
 
 如果没有输出，说明语法检查通过。

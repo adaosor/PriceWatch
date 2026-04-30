@@ -38,6 +38,10 @@ class ProductScraper:
         if shop_products:
             return shop_products
 
+        storefront_products = ProductScraper._scrape_storefront_api(url)
+        if storefront_products:
+            return storefront_products
+
         getacc_products = ProductScraper._scrape_getacc_shop(url)
         if getacc_products:
             return getacc_products
@@ -47,6 +51,47 @@ class ProductScraper:
         if not products:
             products = ProductScraper._parse_text_products(html, url)
         return ProductScraper._dedupe_products(products)
+
+    @staticmethod
+    def _scrape_storefront_api(url: str) -> List[Dict]:
+        parsed = urlparse(url)
+        base_url = f"{parsed.scheme}://{parsed.netloc}"
+        try:
+            result = ProductScraper._get_json(f"{base_url}/api/storefront/products", url, timeout=10)
+        except RuntimeError:
+            return []
+
+        if not isinstance(result, list):
+            return []
+
+        products = []
+        for item in result:
+            if isinstance(item, dict):
+                products.append(ProductScraper._make_storefront_product(url, len(products), item))
+        return ProductScraper._dedupe_products(products)
+
+    @staticmethod
+    def _make_storefront_product(url: str, index: int, item: Dict) -> Dict:
+        stock = item.get("availableStock")
+        available = item.get("available")
+        if available is False or stock == 0:
+            status = "out-stock"
+        elif isinstance(stock, (int, float)) and stock <= 5:
+            status = "low"
+        else:
+            status = "in-stock"
+
+        now = datetime.now().isoformat()
+        source_product_id = str(item.get("id") or item.get("slug") or index)
+        return {
+            "id": f"{url}_{source_product_id}",
+            "sourceProductId": source_product_id,
+            "name": ProductScraper._clean_text(item.get("name") or f"商品 {index + 1}"),
+            "price": round(float(item.get("price") or 0), 2),
+            "status": status,
+            "source": url,
+            "updateTime": now,
+        }
 
     @staticmethod
     def _scrape_shop_api(url: str) -> List[Dict]:
@@ -232,7 +277,7 @@ class ProductScraper:
         return ProductScraper._dedupe_products(products)
 
     @staticmethod
-    def _get_json(url: str, referer: str) -> Dict:
+    def _get_json(url: str, referer: str, timeout: int = 25) -> Dict:
         request = Request(
             url,
             headers={
@@ -245,7 +290,7 @@ class ProductScraper:
             },
         )
         try:
-            with urlopen(request, timeout=25) as response:
+            with urlopen(request, timeout=timeout) as response:
                 raw_bytes = response.read()
                 encoding = (response.headers.get("Content-Encoding") or "").lower()
                 if encoding == "gzip" or raw_bytes.startswith(b"\x1f\x8b"):

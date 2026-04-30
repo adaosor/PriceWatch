@@ -85,7 +85,7 @@ class DataManager:
                 entry["name"] = name.strip()
                 self.save()
             return False
-        self.data["urls"].append({
+        self.data["urls"].insert(0, {
             "url": url,
             "name": name.strip(),
             "lastRefreshTime": "",
@@ -114,7 +114,7 @@ class DataManager:
             return
         entry["refreshStatus"] = status
         entry["lastError"] = error.strip()
-        if status in ("success", "failed"):
+        if status == "success":
             entry["lastRefreshTime"] = datetime.now().isoformat()
         self.save()
 
