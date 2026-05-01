@@ -101,7 +101,7 @@
     {
       "url": "https://pay.ldxp.cn/shop/code",
       "name": "",
-      "lastRefreshTime": "2026-04-30T15:48:28.267238",
+      "lastRefreshTime": "2026-05-01T16:13:05.931853",
       "refreshStatus": "success",
       "lastError": ""
     },
@@ -115,7 +115,7 @@
     {
       "url": "https://pay.ldxp.cn/shop/WY9D3FVV",
       "name": "",
-      "lastRefreshTime": "2026-04-30T15:48:29.155044",
+      "lastRefreshTime": "2026-04-30T22:51:55.723145",
       "refreshStatus": "success",
       "lastError": ""
     },
@@ -1163,42 +1163,6 @@
       "updateTime": "2026-04-30T15:48:27.714320"
     },
     {
-      "id": "https://pay.ldxp.cn/shop/code_k1gmat",
-      "sourceProductId": "k1gmat",
-      "name": "codex兑换码-10刀体验",
-      "price": 1.2,
-      "status": "in-stock",
-      "source": "https://pay.ldxp.cn/shop/code",
-      "updateTime": "2026-04-30T15:48:28.259682"
-    },
-    {
-      "id": "https://pay.ldxp.cn/shop/code_nhds0z",
-      "sourceProductId": "nhds0z",
-      "name": "codex兑换码-100刀",
-      "price": 10.0,
-      "status": "in-stock",
-      "source": "https://pay.ldxp.cn/shop/code",
-      "updateTime": "2026-04-30T15:48:28.259719"
-    },
-    {
-      "id": "https://pay.ldxp.cn/shop/WY9D3FVV_spgqcm",
-      "sourceProductId": "spgqcm",
-      "name": "美国 gemini pro 一年 2-4年老邮箱开通（包gcp）",
-      "price": 17.0,
-      "status": "in-stock",
-      "source": "https://pay.ldxp.cn/shop/WY9D3FVV",
-      "updateTime": "2026-04-30T15:48:29.149380"
-    },
-    {
-      "id": "https://pay.ldxp.cn/shop/WY9D3FVV_l7akc5",
-      "sourceProductId": "l7akc5",
-      "name": "Gemini pro一年CDK充值 包绑卡 1次 （充值无叠加 有会员不能充值）",
-      "price": 12.0,
-      "status": "in-stock",
-      "source": "https://pay.ldxp.cn/shop/WY9D3FVV",
-      "updateTime": "2026-04-30T15:48:29.149397"
-    },
-    {
       "id": "https://pay.qxvx.cn/shop/WJ0KS9QV_nareq7",
       "sourceProductId": "nareq7",
       "name": "gemini pro 一年 自动化开通pixel 美区 随机混装 比例6-4开",
@@ -1638,6 +1602,15 @@
       "status": "out-stock",
       "source": "https://zzshu.com/",
       "updateTime": "2026-04-30T16:08:35.299502"
+    },
+    {
+      "id": "https://pay.ldxp.cn/shop/WY9D3FVV_77m4t4",
+      "sourceProductId": "77m4t4",
+      "name": "GPT plus账号 质保首登",
+      "price": 3.5,
+      "status": "in-stock",
+      "source": "https://pay.ldxp.cn/shop/WY9D3FVV",
+      "updateTime": "2026-04-30T22:51:55.436326"
     }
   ]
 }

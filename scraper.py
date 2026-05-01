@@ -35,15 +35,15 @@ class ProductScraper:
     @staticmethod
     def _scrape_sync(url: str) -> List[Dict]:
         shop_products = ProductScraper._scrape_shop_api(url)
-        if shop_products:
+        if shop_products is not None:
             return shop_products
 
         storefront_products = ProductScraper._scrape_storefront_api(url)
-        if storefront_products:
+        if storefront_products is not None:
             return storefront_products
 
         getacc_products = ProductScraper._scrape_getacc_shop(url)
-        if getacc_products:
+        if getacc_products is not None:
             return getacc_products
 
         html = ProductScraper._fetch(url)
@@ -53,16 +53,16 @@ class ProductScraper:
         return ProductScraper._dedupe_products(products)
 
     @staticmethod
-    def _scrape_storefront_api(url: str) -> List[Dict]:
+    def _scrape_storefront_api(url: str) -> Optional[List[Dict]]:
         parsed = urlparse(url)
         base_url = f"{parsed.scheme}://{parsed.netloc}"
         try:
             result = ProductScraper._get_json(f"{base_url}/api/storefront/products", url, timeout=10)
         except RuntimeError:
-            return []
+            return None
 
         if not isinstance(result, list):
-            return []
+            return None
 
         products = []
         for item in result:
@@ -72,11 +72,11 @@ class ProductScraper:
 
     @staticmethod
     def _make_storefront_product(url: str, index: int, item: Dict) -> Dict:
-        stock = item.get("availableStock")
+        stock = ProductScraper._number_from_value(item.get("availableStock"))
         available = item.get("available")
         if available is False or stock == 0:
             status = "out-stock"
-        elif isinstance(stock, (int, float)) and stock <= 5:
+        elif stock is not None and stock <= 5:
             status = "low"
         else:
             status = "in-stock"
@@ -94,11 +94,11 @@ class ProductScraper:
         }
 
     @staticmethod
-    def _scrape_shop_api(url: str) -> List[Dict]:
+    def _scrape_shop_api(url: str) -> Optional[List[Dict]]:
         parsed = urlparse(url)
         token_match = re.search(r"/shop/([^/?#]+)", parsed.path)
         if not token_match:
-            return []
+            return None
 
         token = token_match.group(1)
         base_url = f"{parsed.scheme}://{parsed.netloc}"
@@ -243,10 +243,12 @@ class ProductScraper:
 
     @staticmethod
     def _make_shop_api_product(url: str, index: int, item: Dict) -> Dict:
-        stock_count = (item.get("extend") or {}).get("stock_count")
+        extend = item.get("extend") or {}
+        stock_count = ProductScraper._number_from_value(extend.get("stock_count"))
+        show_stock_type = ProductScraper._number_from_value(extend.get("show_stock_type"))
         if stock_count == 0:
             status = "out-stock"
-        elif isinstance(stock_count, (int, float)) and stock_count <= 5:
+        elif stock_count is not None and stock_count <= 5 and show_stock_type != 0:
             status = "low"
         else:
             status = "in-stock"
@@ -264,12 +266,15 @@ class ProductScraper:
         }
 
     @staticmethod
-    def _scrape_getacc_shop(url: str) -> List[Dict]:
+    def _scrape_getacc_shop(url: str) -> Optional[List[Dict]]:
         parsed = urlparse(url)
         base_url = f"{parsed.scheme}://{parsed.netloc}"
-        result = ProductScraper._get_json(f"{base_url}/user/api/index/commodity", url)
+        try:
+            result = ProductScraper._get_json(f"{base_url}/user/api/index/commodity", url)
+        except RuntimeError:
+            return None
         if result.get("code") != 200:
-            return []
+            return None
 
         products = []
         for item in result.get("data", []):
@@ -308,11 +313,11 @@ class ProductScraper:
 
     @staticmethod
     def _make_getacc_product(url: str, index: int, item: Dict) -> Dict:
-        stock = item.get("stock")
-        stock_state = item.get("stock_state")
+        stock = ProductScraper._number_from_value(item.get("stock"))
+        stock_state = ProductScraper._number_from_value(item.get("stock_state"))
         if stock == 0 or stock_state == 0:
             status = "out-stock"
-        elif isinstance(stock, (int, float)) and stock <= 5:
+        elif stock is not None and stock <= 5:
             status = "low"
         else:
             status = "in-stock"
@@ -481,6 +486,17 @@ class ProductScraper:
             seen.add(key)
             result.append(product)
         return result
+
+    @staticmethod
+    def _number_from_value(value):
+        if value is None or value == "":
+            return None
+        if isinstance(value, (int, float)):
+            return value
+        try:
+            return float(str(value).strip())
+        except (TypeError, ValueError):
+            return None
 
 
 # ==================== 主应用 ====================

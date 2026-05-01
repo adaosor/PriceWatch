@@ -50,6 +50,23 @@ http://127.0.0.1:8000
 
 首次运行时，如果 exe 同目录没有 `monitor_data.json`，程序会从打包内置数据复制一份；之后的数据和日志会保存在 exe 同目录，方便备份和迁移。
 
+## 打包成桌面窗口 EXE
+
+如果希望双击后直接打开应用窗口，而不是手动打开浏览器，可以运行：
+
+```powershell
+cd D:\data\opencode\webtest
+powershell -ExecutionPolicy Bypass -File .\build_desktop_exe.ps1
+```
+
+打包完成后会生成：
+
+```text
+dist\ProductMonitorDesktop.exe
+```
+
+桌面窗口版会自动启动本地 API 服务，并在窗口中打开前端页面；关闭窗口后服务会一起退出。
+
 ## 主要功能
 
 - 添加、删除、编辑监控来源网址

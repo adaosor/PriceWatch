@@ -4,6 +4,7 @@
 
 from datetime import datetime, timedelta
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -150,10 +151,8 @@ def refresh_url(url: str) -> tuple[bool, str]:
     db.update_url_status(url, "refreshing")
     try:
         products = ProductScraper._scrape_sync(url)
-        if not products:
-            raise RuntimeError("未识别到商品信息")
         db.replace_products_for_url(url, products)
-        db.update_url_status(url, "success")
+        db.update_url_status(url, "empty" if not products else "success")
         return True, ""
     except Exception as ex:
         message = str(ex)
@@ -218,10 +217,17 @@ class Handler(SimpleHTTPRequestHandler):
             ok, message = refresh_url(url)
             return self.send_json({"ok": ok, "error": message, "data": response_data()})
         if path == "/api/refresh_all":
-            results = []
-            for url in db.get_urls():
-                ok, message = refresh_url(url)
-                results.append({"url": url, "ok": ok, "error": message})
+            urls = db.get_urls()
+            if urls:
+                max_workers = min(8, max(2, len(urls)))
+                with ThreadPoolExecutor(max_workers=max_workers) as executor:
+                    results = list(executor.map(refresh_url, urls))
+                results = [
+                    {"url": url, "ok": ok, "error": message}
+                    for url, (ok, message) in zip(urls, results)
+                ]
+            else:
+                results = []
             return self.send_json({"ok": True, "results": results, "data": response_data()})
         if path == "/api/import":
             added = db.import_urls_from_text(str(payload.get("text", "")))

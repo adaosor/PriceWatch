@@ -59,6 +59,7 @@
         .src-item[data-status="success"] { border-left-color: #16a34a; }
         .src-item[data-status="failed"] { border-left-color: #ef4444; }
         .src-item[data-status="refreshing"] { border-left-color: #f59e0b; }
+        .src-item[data-status="empty"] { border-left-color: #f59e0b; }
         .src-item[data-status="pending"] { border-left-color: #9ca3af; }
         .src-item:hover { background: #f8fafc; }
         .src-item.selected { background: rgba(37,99,235,0.06); }
@@ -107,6 +108,7 @@
         .badge-success { background: rgba(22,163,74,0.10); color: #16a34a; }
         .badge-failed { background: rgba(239,68,68,0.08); color: #ef4444; }
         .badge-refreshing { background: rgba(245,158,11,0.10); color: #d97706; }
+        .badge-empty { background: rgba(245,158,11,0.10); color: #d97706; }
         .badge-pending { background: rgba(107,114,128,0.10); color: #6b7280; }
         .badge-instock { background: rgba(22,163,74,0.10); color: #16a34a; }
         .badge-outstock { background: rgba(239,68,68,0.08); color: #ef4444; }
@@ -222,7 +224,7 @@
     function formatPrice(p) { return '¥'+Number(p || 0).toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2}); }
     function escapeHtml(s) { const d=document.createElement('div'); d.textContent=s ?? ''; return d.innerHTML; }
     function isValidUrl(s) { try { new URL(s); return true; } catch { return false; } }
-    function statusLabel(s) { return {success:'成功',failed:'失败',refreshing:'刷新中',pending:'待刷新',idle:'待刷新'}[s]||s; }
+    function statusLabel(s) { return {success:'成功',failed:'失败',refreshing:'刷新中',empty:'无商品',pending:'待刷新',idle:'待刷新'}[s]||s; }
     function stockLabel(s) { return {in_stock:'有货',out_of_stock:'缺货',low_stock:'库存低'}[s]||s; }
     function normalizeTime(s) { return (s || '').replace('T', ' ').slice(0, 19); }
 
@@ -339,8 +341,8 @@
     function renderSourceTabs() {
         const tabs = document.getElementById('source-tabs');
         const counts = { all: state.sources.length };
-        ['success','failed','refreshing'].forEach(s => counts[s] = state.sources.filter(x => x.status === s).length);
-        const items = [['all','全部',counts.all],['success','成功',counts.success],['failed','失败',counts.failed],['refreshing','刷新中',counts.refreshing]];
+        ['success','empty','failed','refreshing'].forEach(s => counts[s] = state.sources.filter(x => x.status === s).length);
+        const items = [['all','全部',counts.all],['success','成功',counts.success],['empty','无商品',counts.empty],['failed','失败',counts.failed],['refreshing','刷新中',counts.refreshing]];
         tabs.innerHTML = items.map(([k,l,c]) => `<button class="tab-btn ${state.sourceFilter===k?'active':''}" onclick="setSourceFilter('${k}')">${l} <span class="ml-0.5 opacity-60">${c}</span></button>`).join('');
     }
 

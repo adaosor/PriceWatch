@@ -203,6 +203,7 @@ def main(page: ft.Page):
             "idle": ("待刷新", ft.Colors.BLUE_GREY),
             "refreshing": ("刷新中", ft.Colors.BLUE),
             "success": ("成功", ft.Colors.GREEN),
+            "empty": ("无商品", ft.Colors.ORANGE),
             "failed": ("失败", ft.Colors.RED),
         }
         label, color = status_config.get(status or "idle", (status or "待刷新", ft.Colors.BLUE_GREY))
@@ -233,6 +234,7 @@ def main(page: ft.Page):
         status_map = {
             "全部": "",
             "成功": "success",
+            "无商品": "empty",
             "失败": "failed",
             "刷新中": "refreshing",
             "待刷新": "idle",
@@ -358,6 +360,7 @@ def main(page: ft.Page):
                     options=[
                         ft.dropdown.Option("全部"),
                         ft.dropdown.Option("成功"),
+                        ft.dropdown.Option("无商品"),
                         ft.dropdown.Option("失败"),
                         ft.dropdown.Option("刷新中"),
                         ft.dropdown.Option("待刷新"),
@@ -673,7 +676,7 @@ def main(page: ft.Page):
             source_status = db.get_url_status(p.get("source", ""))
             if source_status_filter == "正常来源" and source_status != "success":
                 continue
-            if source_status_filter == "异常来源" and source_status != "failed":
+            if source_status_filter == "异常来源" and source_status not in {"failed", "empty"}:
                 continue
             if updated_filter != "全部时间":
                 try:
@@ -787,10 +790,8 @@ def main(page: ft.Page):
         render_url_list()
         try:
             new_products = await ProductScraper.scrape(url)
-            if not new_products:
-                raise RuntimeError("未识别到商品信息")
             db.replace_products_for_url(url, new_products)
-            db.update_url_status(url, "success")
+            db.update_url_status(url, "empty" if not new_products else "success")
             products = db.get_products()
             render_url_list()
             render_products()
@@ -825,7 +826,7 @@ def main(page: ft.Page):
         show_snackbar(f"🔄 正在并发刷新 {len(urls)} 个网址...")
         
         async def batch_refresh():
-            semaphore = asyncio.Semaphore(4)
+            semaphore = asyncio.Semaphore(min(8, max(4, len(urls))))
 
             async def run_one(url: str):
                 async with semaphore:
