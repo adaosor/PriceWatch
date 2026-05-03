@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Local HTTP server for the index.html frontend."""
+"""HTTP API used by the desktop window wrapper."""
 
 from datetime import datetime, timedelta
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from http.server import SimpleHTTPRequestHandler
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
@@ -13,11 +13,10 @@ import sys
 import urllib.parse
 
 from data_manager import DataManager
-from models import DATA_FILE, LOG_DIR, LOG_RETENTION_DAYS, SCRAPER_LOG_PREFIX
+from models import DATA_FILE, LOG_DIR, LOG_RETENTION_DAYS, SCRAPER_LOG_PREFIX, URL_EXPORT_FILE
 from scraper import ProductScraper
 
 HOST = "127.0.0.1"
-PORT = 8000
 APP_DIR = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
 ROOT = Path(getattr(sys, "_MEIPASS", APP_DIR))
 
@@ -70,23 +69,11 @@ def source_status_to_frontend(status: str) -> str:
     return "pending" if status == "idle" else status
 
 
-def source_status_to_backend(status: str) -> str:
-    return "idle" if status == "pending" else status
-
-
 def stock_status_to_frontend(status: str) -> str:
     return {
         "in-stock": "in_stock",
         "low": "low_stock",
         "out-stock": "out_of_stock",
-    }.get(status, status)
-
-
-def stock_status_to_backend(status: str) -> str:
-    return {
-        "in_stock": "in-stock",
-        "low_stock": "low",
-        "out_of_stock": "out-stock",
     }.get(status, status)
 
 
@@ -147,6 +134,13 @@ def response_data() -> dict:
     }
 
 
+def write_export_csv_file() -> Path:
+    export_path = APP_DIR / URL_EXPORT_FILE
+    body = ("\ufeff" + db.export_url_csv_text()).encode("utf-8")
+    export_path.write_bytes(body)
+    return export_path
+
+
 def refresh_url(url: str) -> tuple[bool, str]:
     db.update_url_status(url, "refreshing")
     try:
@@ -156,6 +150,7 @@ def refresh_url(url: str) -> tuple[bool, str]:
         return True, ""
     except Exception as ex:
         message = str(ex)
+        db.clear_products_for_url(url)
         log_scrape_failure(url, db.get_url_display(url), message)
         db.update_url_status(url, "failed", message)
         return False, message
@@ -179,8 +174,8 @@ class Handler(SimpleHTTPRequestHandler):
         if path == "/api/logs":
             return self.send_json({"logs": read_logs()})
         if path == "/api/export":
-            csv_text = db.export_url_csv_text()
-            body = ("\ufeff" + csv_text).encode("utf-8")
+            export_path = write_export_csv_file()
+            body = export_path.read_bytes()
             self.send_response(200)
             self.send_header("Content-Type", "text/csv; charset=utf-8")
             self.send_header("Content-Disposition", "attachment; filename=monitor_urls_export.csv")
@@ -232,6 +227,13 @@ class Handler(SimpleHTTPRequestHandler):
         if path == "/api/import":
             added = db.import_urls_from_text(str(payload.get("text", "")))
             return self.send_json({"ok": True, "added": added, "data": response_data()})
+        if path == "/api/export":
+            export_path = write_export_csv_file()
+            return self.send_json({
+                "ok": True,
+                "filename": URL_EXPORT_FILE,
+                "path": str(export_path),
+            })
         if path == "/api/logs/clear":
             if os.path.isdir(LOG_DIR):
                 for filename in os.listdir(LOG_DIR):
@@ -303,15 +305,3 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
-
-
-def main():
-    cleanup_old_logs()
-    server = ThreadingHTTPServer((HOST, PORT), Handler)
-    print(f"前端地址: http://{HOST}:{PORT}")
-    print("按 Ctrl+C 停止服务")
-    server.serve_forever()
-
-
-if __name__ == "__main__":
-    main()

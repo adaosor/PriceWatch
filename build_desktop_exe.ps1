@@ -9,14 +9,21 @@ if ($LASTEXITCODE -ne 0) {
   python -m pip install pyinstaller
 }
 
+python -c "import webview" 2>$null
+if ($LASTEXITCODE -ne 0) {
+  python -m pip install pywebview
+}
+
 python -m PyInstaller `
-  --name ProductMonitorServer `
+  --name ProductMonitorDesktop `
   --onefile `
+  --windowed `
   --clean `
   --add-data "index.html;." `
   --add-data "monitor_data.json;." `
-  server.py
+  --hidden-import "webview.platforms.edgechromium" `
+  desktop_app.py
 
 Write-Host ""
-Write-Host "Build finished: $projectRoot\dist\ProductMonitorServer.exe"
-Write-Host "Run it, then open http://127.0.0.1:8000"
+Write-Host "Build finished: $projectRoot\dist\ProductMonitorDesktop.exe"
+Write-Host "Run it directly to open the desktop window."

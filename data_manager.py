@@ -165,6 +165,12 @@ class DataManager:
             self.data["products"].extend(products)
             self.save()
 
+    def clear_products_for_url(self, url: str):
+        """删除指定网址下的全部商品。"""
+        with self._lock:
+            self.data["products"] = [p for p in self.data["products"] if p["source"] != url]
+            self.save()
+
     def export_url_csv_text(self) -> str:
         with self._lock:
             output = io.StringIO()
@@ -182,31 +188,39 @@ class DataManager:
                 ])
             return output.getvalue()
 
+    def _parse_import_row(self, row: List[str]) -> tuple[str, str]:
+        cells = [str(cell).strip().lstrip("\ufeff") for cell in row]
+        if not any(cells):
+            return "", ""
+
+        url_index = next(
+            (idx for idx, cell in enumerate(cells) if cell.startswith(("http://", "https://"))),
+            -1,
+        )
+        if url_index < 0:
+            return "", ""
+
+        url = cells[url_index]
+        if url_index == 0:
+            name = cells[1] if len(cells) > 1 else ""
+        else:
+            name = cells[0]
+        return name, url
+
     def import_urls_from_text(self, text: str) -> int:
         added = 0
         for line in text.splitlines():
-            line = line.strip()
+            line = line.strip().lstrip("\ufeff")
             if not line or line.startswith("#"):
                 continue
 
-            name = ""
-            url = ""
             if "," in line:
                 parts = next(csv.reader([line]))
-                if len(parts) >= 2:
-                    first, second = parts[0].strip(), parts[1].strip()
-                    if first.startswith(("http://", "https://")):
-                        url, name = first, second
-                    else:
-                        name, url = first, second
+                name, url = self._parse_import_row(parts)
             elif "\t" in line:
-                first, second = [part.strip() for part in line.split("\t", 1)]
-                if first.startswith(("http://", "https://")):
-                    url, name = first, second
-                else:
-                    name, url = first, second
+                name, url = self._parse_import_row(line.split("\t"))
             else:
-                url = line
+                name, url = "", line
 
             if not url.startswith(("http://", "https://")):
                 continue

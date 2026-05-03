@@ -178,7 +178,8 @@
                         </select>
                         <select class="input" id="f-stock" onchange="onProductFilterChange()">
                             <option value="">库存状态</option>
-                            <option value="in_stock">有货</option>
+                            <option value="available">有货</option>
+                            <option value="in_stock">充足</option>
                             <option value="low_stock">库存低</option>
                             <option value="out_of_stock">缺货</option>
                         </select>
@@ -219,14 +220,35 @@
         productPage: 1,
         priceSort: ''
     };
+    let importSelectedFile = null;
 
     function uid() { return Date.now().toString(36) + Math.random().toString(36).substr(2, 9); }
     function formatPrice(p) { return '¥'+Number(p || 0).toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2}); }
     function escapeHtml(s) { const d=document.createElement('div'); d.textContent=s ?? ''; return d.innerHTML; }
     function isValidUrl(s) { try { new URL(s); return true; } catch { return false; } }
     function statusLabel(s) { return {success:'成功',failed:'失败',refreshing:'刷新中',empty:'无商品',pending:'待刷新',idle:'待刷新'}[s]||s; }
-    function stockLabel(s) { return {in_stock:'有货',out_of_stock:'缺货',low_stock:'库存低'}[s]||s; }
+    function stockLabel(s) { return {in_stock:'充足',out_of_stock:'缺货',low_stock:'库存低'}[s]||s; }
     function normalizeTime(s) { return (s || '').replace('T', ' ').slice(0, 19); }
+    async function handleImportFile(input) {
+        const file = input.files && input.files[0];
+        const fileNameEl = document.getElementById('modal-import-file-name');
+        const textEl = document.getElementById('modal-import-text');
+        if (!file) {
+            importSelectedFile = null;
+            if (fileNameEl) fileNameEl.textContent = '未选择文件';
+            return;
+        }
+        importSelectedFile = file;
+        if (fileNameEl) fileNameEl.textContent = `已选择：${file.name}`;
+        try {
+            const text = await file.text();
+            if (importSelectedFile === file && textEl) {
+                textEl.value = text;
+            }
+        } catch (e) {
+            toast('读取导入文件失败','error');
+        }
+    }
 
     async function api(path, options={}) {
         const init = { headers: { 'Content-Type': 'application/json' }, ...options };
@@ -292,13 +314,24 @@
                     </div>
                 </div>`;
         } else if (type === 'import') {
+            importSelectedFile = null;
             html = `
                 <div class="flex items-center justify-between mb-6">
                     <h3 class="text-xl font-bold">批量导入来源</h3>
                     <button onclick="hideModal()" class="text-muted hover:text-txt"><i class="fa-solid fa-xmark"></i></button>
                 </div>
-                <textarea id="modal-import-text" class="input min-h-[220px]" placeholder="每行一个网址，或：名称,网址"></textarea>
-                <p class="text-xs text-txtDim mt-3">支持格式：网址；名称,网址；名称&lt;Tab&gt;网址。重复网址会自动跳过。</p>
+                <div class="space-y-3">
+                    <div>
+                        <label class="block text-sm text-txtSec mb-2">导入文件</label>
+                        <input id="modal-import-file" class="input" type="file" accept=".csv,.txt,text/csv" onchange="handleImportFile(this)">
+                        <p id="modal-import-file-name" class="text-xs text-txtDim mt-2">未选择文件</p>
+                    </div>
+                    <div>
+                        <label class="block text-sm text-txtSec mb-2">导入内容</label>
+                        <textarea id="modal-import-text" class="input min-h-[220px]" placeholder="每行一个网址，或粘贴导出的 CSV"></textarea>
+                    </div>
+                    <p class="text-xs text-txtDim">支持格式：网址；名称,网址；名称&lt;Tab&gt;网址；导出的 CSV 模板（含表头和多列）。重复网址会自动跳过。</p>
+                </div>
                 <div class="flex justify-end gap-3 pt-6">
                     <button class="btn btn-ghost" onclick="hideModal()">取消</button>
                     <button class="btn btn-primary" onclick="submitImport()">导入</button>
@@ -341,8 +374,8 @@
     function renderSourceTabs() {
         const tabs = document.getElementById('source-tabs');
         const counts = { all: state.sources.length };
-        ['success','empty','failed','refreshing'].forEach(s => counts[s] = state.sources.filter(x => x.status === s).length);
-        const items = [['all','全部',counts.all],['success','成功',counts.success],['empty','无商品',counts.empty],['failed','失败',counts.failed],['refreshing','刷新中',counts.refreshing]];
+        ['success','empty','failed'].forEach(s => counts[s] = state.sources.filter(x => x.status === s).length);
+        const items = [['all','全部',counts.all],['success','成功',counts.success],['empty','无商品',counts.empty],['failed','失败',counts.failed]];
         tabs.innerHTML = items.map(([k,l,c]) => `<button class="tab-btn ${state.sourceFilter===k?'active':''}" onclick="setSourceFilter('${k}')">${l} <span class="ml-0.5 opacity-60">${c}</span></button>`).join('');
     }
 
@@ -408,7 +441,8 @@
         const nowMs = Date.now();
         let result = state.products.filter(p => {
             if (f.source && p.sourceId !== f.source) return false;
-            if (f.stock && p.stockStatus !== f.stock) return false;
+            if (f.stock === 'available') { if (p.stockStatus !== 'in_stock' && p.stockStatus !== 'low_stock') return false; }
+            else if (f.stock && p.stockStatus !== f.stock) return false;
             if (!Number.isNaN(f.min) && Number(p.price) < f.min) return false;
             if (!Number.isNaN(f.max) && Number(p.price) > f.max) return false;
             if (f.updateTime) {
@@ -464,8 +498,8 @@
     }
 
     function togglePriceSort() {
-        if (state.priceSort === '') state.priceSort = 'desc';
-        else if (state.priceSort === 'desc') state.priceSort = 'asc';
+        if (state.priceSort === '') state.priceSort = 'asc';
+        else if (state.priceSort === 'asc') state.priceSort = 'desc';
         else state.priceSort = '';
         state.productPage = 1;
         renderProductTable();
@@ -534,8 +568,33 @@
     }
 
     async function refreshAll() { try { toast('开始批量刷新...','info'); const res = await api('/api/refresh_all', {method:'POST', body:{}}); applyData(res.data); render(); const ok = (res.results||[]).filter(x=>x.ok).length; toast(`批量刷新完成：成功 ${ok}，失败 ${(res.results||[]).length-ok}`,'success'); } catch(e) { toast(e.message,'error'); } }
-    async function submitImport() { const text = document.getElementById('modal-import-text').value.trim(); if (!text) { toast('请输入导入内容','warning'); return; } try { const res = await api('/api/import', {method:'POST', body:{text}}); applyData(res.data); hideModal(); render(); toast(`成功导入 ${res.added || 0} 个来源`,'success'); } catch(e) { toast(e.message,'error'); } }
-    function exportSources() { window.location.href = '/api/export'; }
+    async function submitImport() {
+        try {
+            let text = document.getElementById('modal-import-text').value.trim();
+            if (!text && importSelectedFile) {
+                text = (await importSelectedFile.text()).trim();
+                const textEl = document.getElementById('modal-import-text');
+                if (textEl) textEl.value = text;
+            }
+            if (!text) { toast('请输入导入内容','warning'); return; }
+            const res = await api('/api/import', {method:'POST', body:{text}});
+            applyData(res.data);
+            hideModal();
+            render();
+            importSelectedFile = null;
+            toast(`成功导入 ${res.added || 0} 个来源`,'success');
+        } catch(e) {
+            toast(e.message,'error');
+        }
+    }
+    async function exportSources() {
+        try {
+            const res = await api('/api/export', {method:'POST', body:{}});
+            toast(`已导出 ${res.filename || 'monitor_urls_export.csv'}`,'success');
+        } catch(e) {
+            window.location.href = '/api/export';
+        }
+    }
     async function clearLogs() { try { const res = await api('/api/logs/clear', {method:'POST', body:{}}); applyData(res.data); showModal('logs'); toast('日志已清空','success'); } catch(e) { toast(e.message,'error'); } }
 
     document.addEventListener('keydown', e => { if (e.key === 'Escape') hideModal(); if ((e.ctrlKey||e.metaKey) && e.key === 'n') { e.preventDefault(); showModal('add'); } });
