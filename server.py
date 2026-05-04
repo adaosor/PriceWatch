@@ -4,19 +4,28 @@
 
 from datetime import datetime, timedelta
 from http.server import SimpleHTTPRequestHandler
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import hmac
+import ipaddress
 import json
 import os
 from pathlib import Path
+import secrets
 import shutil
 import sys
+import threading
 import urllib.parse
+import uuid
 
 from data_manager import DataManager
 from models import DATA_FILE, LOG_DIR, LOG_RETENTION_DAYS, SCRAPER_LOG_PREFIX, URL_EXPORT_FILE
 from scraper import ProductScraper
 
 HOST = "127.0.0.1"
+API_TOKEN = secrets.token_urlsafe(32)
+MAX_JSON_BODY_BYTES = 1024 * 1024
+MAX_URL_LENGTH = 2048
+ALLOWED_HOSTS = {HOST, "localhost"}
 APP_DIR = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
 ROOT = Path(getattr(sys, "_MEIPASS", APP_DIR))
 
@@ -28,6 +37,13 @@ if not Path(DATA_FILE).exists():
         shutil.copyfile(bundled_data, DATA_FILE)
 
 db = DataManager()
+
+
+class RequestRejected(Exception):
+    def __init__(self, message: str, status: int = 403):
+        super().__init__(message)
+        self.message = message
+        self.status = status
 
 
 def cleanup_old_logs():
@@ -131,6 +147,8 @@ def response_data() -> dict:
         "sources": [to_frontend_source(entry) for entry in db.get_url_items()],
         "products": [to_frontend_product(product) for product in db.get_products()],
         "logs": read_logs(),
+        "storage": db.get_storage_status(),
+        "settings": db.get_settings(),
     }
 
 
@@ -141,11 +159,52 @@ def write_export_csv_file() -> Path:
     return export_path
 
 
+def is_local_request_host(value: str) -> bool:
+    host = value.split(":", 1)[0].strip("[]").lower()
+    return host in ALLOWED_HOSTS
+
+
+def is_allowed_origin(value: str, host_header: str) -> bool:
+    if not value:
+        return True
+    parsed = urllib.parse.urlparse(value)
+    if parsed.scheme != "http":
+        return False
+    origin_host = (parsed.hostname or "").lower()
+    request_host = host_header.split(":", 1)[0].strip("[]").lower()
+    return origin_host in ALLOWED_HOSTS and origin_host == request_host
+
+
+def validate_monitor_url(url: str) -> tuple[bool, str]:
+    if len(url) > MAX_URL_LENGTH:
+        return False, "网址过长"
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        return False, "网址格式不正确"
+
+    hostname = (parsed.hostname or "").strip().lower()
+    if not hostname:
+        return False, "网址格式不正确"
+    if hostname == "localhost" or hostname.endswith(".localhost"):
+        return False, "不允许监控本机地址"
+
+    try:
+        ip = ipaddress.ip_address(hostname.strip("[]"))
+    except ValueError:
+        return True, ""
+
+    if any([ip.is_loopback, ip.is_private, ip.is_link_local, ip.is_multicast, ip.is_reserved, ip.is_unspecified]):
+        return False, "不允许监控本机或内网地址"
+    return True, ""
+
+
 def refresh_url(url: str) -> tuple[bool, str]:
     db.update_url_status(url, "refreshing")
     try:
-        products = ProductScraper._scrape_sync(url)
+        products, strategy = ProductScraper.scrape_with_strategy(url, db.get_url_strategy(url))
         db.replace_products_for_url(url, products)
+        if strategy:
+            db.set_url_strategy(url, strategy)
         db.update_url_status(url, "empty" if not products else "success")
         return True, ""
     except Exception as ex:
@@ -156,6 +215,96 @@ def refresh_url(url: str) -> tuple[bool, str]:
         return False, message
 
 
+class RefreshTaskManager:
+    def __init__(self):
+        self._lock = threading.RLock()
+        self._tasks: dict[str, dict] = {}
+        self._latest_id = ""
+
+    def start(self, urls: list[str], max_workers: int = 8) -> dict:
+        with self._lock:
+            active = self._active_task()
+            if active:
+                return active
+
+            task_id = uuid.uuid4().hex
+            task = {
+                "id": task_id,
+                "status": "running" if urls else "completed",
+                "total": len(urls),
+                "completed": 0,
+                "ok": 0,
+                "failed": 0,
+                "results": [],
+                "maxWorkers": max_workers,
+                "startedAt": datetime.now().isoformat(timespec="seconds"),
+                "finishedAt": "" if urls else datetime.now().isoformat(timespec="seconds"),
+            }
+            self._tasks[task_id] = task
+            self._latest_id = task_id
+
+        if urls:
+            thread = threading.Thread(target=self._run, args=(task_id, urls, max_workers), daemon=True)
+            thread.start()
+        return self.get(task_id)
+
+    def get(self, task_id: str = "") -> dict | None:
+        with self._lock:
+            if not task_id:
+                task_id = self._latest_id
+            task = self._tasks.get(task_id)
+            return self._snapshot(task) if task else None
+
+    def _active_task(self) -> dict | None:
+        if self._latest_id:
+            latest = self._tasks.get(self._latest_id)
+            if latest and latest.get("status") == "running":
+                return self._snapshot(latest)
+        return None
+
+    def _run(self, task_id: str, urls: list[str], max_workers: int):
+        max_workers = min(max_workers, max(1, len(urls)))
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            futures = {executor.submit(refresh_url, url): url for url in urls}
+            for future in as_completed(futures):
+                url = futures[future]
+                try:
+                    ok, message = future.result()
+                except Exception as ex:
+                    ok, message = False, str(ex)
+                self._record_result(task_id, url, ok, message)
+        self._finish(task_id)
+
+    def _record_result(self, task_id: str, url: str, ok: bool, message: str):
+        with self._lock:
+            task = self._tasks.get(task_id)
+            if not task:
+                return
+            task["completed"] += 1
+            if ok:
+                task["ok"] += 1
+            else:
+                task["failed"] += 1
+            task["results"].append({"url": url, "ok": ok, "error": message})
+
+    def _finish(self, task_id: str):
+        with self._lock:
+            task = self._tasks.get(task_id)
+            if task:
+                task["status"] = "completed"
+                task["finishedAt"] = datetime.now().isoformat(timespec="seconds")
+
+    def _snapshot(self, task: dict | None) -> dict | None:
+        if not task:
+            return None
+        snapshot = task.copy()
+        snapshot["results"] = list(task.get("results", []))
+        return snapshot
+
+
+refresh_tasks = RefreshTaskManager()
+
+
 class Handler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(ROOT), **kwargs)
@@ -164,15 +313,64 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         super().end_headers()
 
+    def is_api_path(self, path: str) -> bool:
+        return path == "/api" or path.startswith("/api/")
+
+    def authorize_api_request(self, parsed):
+        host_header = self.headers.get("Host", "")
+        if not is_local_request_host(host_header):
+            raise RequestRejected("非法 Host", 403)
+
+        origin = self.headers.get("Origin", "")
+        referer = self.headers.get("Referer", "")
+        if not is_allowed_origin(origin, host_header):
+            raise RequestRejected("非法 Origin", 403)
+        if referer and not is_allowed_origin(referer, host_header):
+            raise RequestRejected("非法 Referer", 403)
+
+        params = urllib.parse.parse_qs(parsed.query)
+        query_token = (params.get("token") or [""])[0]
+        header_token = self.headers.get("X-App-Token", "")
+        token = header_token or query_token
+        if not token or not hmac.compare_digest(token, API_TOKEN):
+            raise RequestRejected("未授权请求", 401)
+
+    def send_index(self):
+        path = ROOT / "index.html"
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            return self.send_error(404, "index.html not found")
+        body = text.replace("__APP_TOKEN__", API_TOKEN).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_GET(self):
-        path = urllib.parse.urlparse(self.path).path
-        if path == "/":
-            self.path = "/index.html"
-            return super().do_GET()
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        if self.is_api_path(path):
+            try:
+                self.authorize_api_request(parsed)
+            except RequestRejected as ex:
+                return self.send_json({"ok": False, "error": ex.message}, ex.status)
+        if path in {"/", "/index.html"}:
+            return self.send_index()
         if path == "/api/data":
             return self.send_json(response_data())
         if path == "/api/logs":
             return self.send_json({"logs": read_logs()})
+        if path == "/api/settings":
+            return self.send_json({"ok": True, "settings": db.get_settings()})
+        if path == "/api/refresh_task":
+            params = urllib.parse.parse_qs(parsed.query)
+            task_id = (params.get("id") or [""])[0]
+            task = refresh_tasks.get(task_id)
+            if not task:
+                return self.send_json({"ok": False, "error": "刷新任务不存在"}, 404)
+            return self.send_json({"ok": True, "task": task, "data": response_data()})
         if path == "/api/export":
             export_path = write_export_csv_file()
             body = export_path.read_bytes()
@@ -186,13 +384,20 @@ class Handler(SimpleHTTPRequestHandler):
         return super().do_GET()
 
     def do_POST(self):
-        path = urllib.parse.urlparse(self.path).path
-        payload = self.read_json()
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        try:
+            if self.is_api_path(path):
+                self.authorize_api_request(parsed)
+            payload = self.read_json()
+        except RequestRejected as ex:
+            return self.send_json({"ok": False, "error": ex.message}, ex.status)
         if path == "/api/sources":
             url = str(payload.get("url", "")).strip()
             name = str(payload.get("name", "")).strip()
-            if not url.startswith(("http://", "https://")):
-                return self.send_json({"ok": False, "error": "网址格式不正确"}, 400)
+            valid, message = validate_monitor_url(url)
+            if not valid:
+                return self.send_json({"ok": False, "error": message}, 400)
             created = db.add_url(url, name)
             refresh_ok = None
             refresh_error = ""
@@ -213,19 +418,19 @@ class Handler(SimpleHTTPRequestHandler):
             return self.send_json({"ok": ok, "error": message, "data": response_data()})
         if path == "/api/refresh_all":
             urls = db.get_urls()
-            if urls:
-                max_workers = min(8, max(2, len(urls)))
-                with ThreadPoolExecutor(max_workers=max_workers) as executor:
-                    results = list(executor.map(refresh_url, urls))
-                results = [
-                    {"url": url, "ok": ok, "error": message}
-                    for url, (ok, message) in zip(urls, results)
-                ]
-            else:
-                results = []
-            return self.send_json({"ok": True, "results": results, "data": response_data()})
+            settings = db.get_settings()
+            task = refresh_tasks.start(urls, settings.get("refreshConcurrency", 8))
+            return self.send_json({
+                "ok": True,
+                "task": task,
+                "results": task.get("results", []),
+                "data": response_data(),
+            })
         if path == "/api/import":
-            added = db.import_urls_from_text(str(payload.get("text", "")))
+            added = db.import_urls_from_text(
+                str(payload.get("text", "")),
+                lambda url: validate_monitor_url(url)[0],
+            )
             return self.send_json({"ok": True, "added": added, "data": response_data()})
         if path == "/api/export":
             export_path = write_export_csv_file()
@@ -234,6 +439,9 @@ class Handler(SimpleHTTPRequestHandler):
                 "filename": URL_EXPORT_FILE,
                 "path": str(export_path),
             })
+        if path == "/api/settings":
+            settings = db.update_settings(payload.get("settings", payload))
+            return self.send_json({"ok": True, "settings": settings, "data": response_data()})
         if path == "/api/logs/clear":
             if os.path.isdir(LOG_DIR):
                 for filename in os.listdir(LOG_DIR):
@@ -246,32 +454,46 @@ class Handler(SimpleHTTPRequestHandler):
         return self.send_json({"ok": False, "error": "未知接口"}, 404)
 
     def do_PUT(self):
-        path = urllib.parse.urlparse(self.path).path
-        payload = self.read_json()
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        try:
+            if self.is_api_path(path):
+                self.authorize_api_request(parsed)
+            payload = self.read_json()
+        except RequestRejected as ex:
+            return self.send_json({"ok": False, "error": ex.message}, ex.status)
         if path == "/api/sources":
             old_url = self.url_from_payload(payload)
             new_url = str(payload.get("url", "")).strip()
             name = str(payload.get("name", "")).strip()
             if not old_url:
                 return self.send_json({"ok": False, "error": "来源不存在"}, 404)
-            if not new_url.startswith(("http://", "https://")):
-                return self.send_json({"ok": False, "error": "网址格式不正确"}, 400)
-            entry = db._find_url_entry(old_url)
-            if old_url != new_url and db._find_url_entry(new_url):
-                return self.send_json({"ok": False, "error": "该网址已存在"}, 400)
-            entry["url"] = new_url
-            entry["name"] = name
-            for product in db.data["products"]:
-                if product.get("source") == old_url:
-                    product["source"] = new_url
-            db.save()
+            valid, message = validate_monitor_url(new_url)
+            if not valid:
+                return self.send_json({"ok": False, "error": message}, 400)
+            updated, message = db.update_url(old_url, new_url, name)
+            if not updated:
+                return self.send_json({"ok": False, "error": message}, 400)
             return self.send_json({"ok": True, "data": response_data()})
         return self.send_json({"ok": False, "error": "未知接口"}, 404)
 
     def do_DELETE(self):
-        path = urllib.parse.urlparse(self.path).path
-        payload = self.read_json()
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        try:
+            if self.is_api_path(path):
+                self.authorize_api_request(parsed)
+            payload = self.read_json()
+        except RequestRejected as ex:
+            return self.send_json({"ok": False, "error": ex.message}, ex.status)
         if path == "/api/sources":
+            if isinstance(payload.get("urls"), list):
+                urls = [str(url).strip() for url in payload.get("urls", []) if str(url).strip()]
+                if not urls:
+                    return self.send_json({"ok": False, "error": "请选择要删除的来源"}, 400)
+                removed = db.remove_urls(urls)
+                return self.send_json({"ok": True, "removed": removed, "data": response_data()})
+
             url = self.url_from_payload(payload)
             if not url:
                 return self.send_json({"ok": False, "error": "来源不存在"}, 404)
@@ -283,11 +505,13 @@ class Handler(SimpleHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         if length <= 0:
             return {}
+        if length > MAX_JSON_BODY_BYTES:
+            raise RequestRejected("请求体过大", 413)
         raw = self.rfile.read(length).decode("utf-8")
         try:
             return json.loads(raw)
         except json.JSONDecodeError:
-            return {}
+            raise RequestRejected("JSON 格式不正确", 400)
 
     def url_from_payload(self, payload: dict) -> str:
         url = str(payload.get("url", "")).strip()

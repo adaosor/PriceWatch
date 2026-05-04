@@ -7,10 +7,18 @@ import hashlib
 import io
 import json
 import os
+import shutil
+import tempfile
 from threading import RLock
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional
 
 from models import DATA_FILE
+
+DEFAULT_SETTINGS = {
+    "autoRefreshMinutes": 0,
+    "refreshConcurrency": 8,
+    "priceAlerts": [],
+}
 
 class DataManager:
     """数据持久化管理（JSON存储）"""
@@ -18,6 +26,8 @@ class DataManager:
     def __init__(self, filepath: str = DATA_FILE):
         self.filepath = filepath
         self._lock = RLock()
+        self.last_load_error = ""
+        self.last_backup_path = ""
         self.data = self._normalize_data(self._load())
     
     def _load(self) -> Dict:
@@ -26,14 +36,31 @@ class DataManager:
             try:
                 with open(self.filepath, 'r', encoding='utf-8-sig') as f:
                     return json.load(f)
-            except:
-                pass
-        return {"urls": [], "products": []}
+            except (OSError, json.JSONDecodeError) as ex:
+                self.last_load_error = f"{type(ex).__name__}: {ex}"
+                self.last_backup_path = self._backup_unreadable_file()
+        return {"urls": [], "products": [], "settings": DEFAULT_SETTINGS.copy()}
+
+    def _backup_unreadable_file(self) -> str:
+        timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        backup_path = f"{self.filepath}.corrupt-{timestamp}.bak"
+        try:
+            shutil.copy2(self.filepath, backup_path)
+            return backup_path
+        except OSError:
+            return ""
 
     def _normalize_data(self, data: Dict) -> Dict:
         """兼容旧版 urls 字符串列表，并升级为可保存自定义名称的结构。"""
+        if not isinstance(data, dict):
+            data = {}
         data.setdefault("urls", [])
         data.setdefault("products", [])
+        data.setdefault("settings", {})
+        if not isinstance(data["urls"], list):
+            data["urls"] = []
+        if not isinstance(data["products"], list):
+            data["products"] = []
 
         normalized_urls = []
         seen = set()
@@ -44,12 +71,14 @@ class DataManager:
                 last_refresh = str(entry.get("lastRefreshTime", "")).strip()
                 status = str(entry.get("refreshStatus", "")).strip() or "idle"
                 last_error = str(entry.get("lastError", "")).strip()
+                last_strategy = str(entry.get("lastScrapeStrategy", "")).strip()
             else:
                 url = str(entry).strip()
                 name = ""
                 last_refresh = ""
                 status = "idle"
                 last_error = ""
+                last_strategy = ""
             if not url or url in seen:
                 continue
             seen.add(url)
@@ -59,13 +88,62 @@ class DataManager:
                 "lastRefreshTime": last_refresh,
                 "refreshStatus": status,
                 "lastError": last_error,
+                "lastScrapeStrategy": last_strategy,
             })
 
         data["urls"] = normalized_urls
+        data["products"] = [product for product in data["products"] if isinstance(product, dict)]
         for product in data["products"]:
             if "sourceProductId" not in product:
                 product["sourceProductId"] = self._legacy_source_product_id(product)
+        data["settings"] = self._normalize_settings(data.get("settings", {}))
         return data
+
+    def _normalize_settings(self, settings: Dict) -> Dict:
+        if not isinstance(settings, dict):
+            settings = {}
+        try:
+            interval = int(settings.get("autoRefreshMinutes", 0) or 0)
+        except (TypeError, ValueError):
+            interval = 0
+        interval = max(0, min(interval, 1440))
+
+        try:
+            concurrency = int(settings.get("refreshConcurrency", 8) or 8)
+        except (TypeError, ValueError):
+            concurrency = 8
+        concurrency = max(1, min(concurrency, 32))
+
+        alerts = []
+        for idx, alert in enumerate(settings.get("priceAlerts", [])):
+            if not isinstance(alert, dict):
+                continue
+            keyword = str(alert.get("keyword", "")).strip()
+            if not keyword:
+                continue
+            try:
+                target_price = round(float(alert.get("targetPrice", 0) or 0), 2)
+            except (TypeError, ValueError):
+                continue
+            if target_price <= 0:
+                continue
+            alert_id = str(alert.get("id", "")).strip() or self._settings_alert_id(keyword, target_price, idx)
+            alerts.append({
+                "id": alert_id,
+                "keyword": keyword,
+                "targetPrice": target_price,
+                "enabled": bool(alert.get("enabled", True)),
+            })
+
+        return {
+            "autoRefreshMinutes": interval,
+            "refreshConcurrency": concurrency,
+            "priceAlerts": alerts,
+        }
+
+    def _settings_alert_id(self, keyword: str, target_price: float, index: int) -> str:
+        raw = f"{keyword}|{target_price}|{index}"
+        return hashlib.md5(raw.encode("utf-8")).hexdigest()[:12]
 
     def _find_url_entry(self, url: str) -> Optional[Dict]:
         return next((entry for entry in self.data["urls"] if entry["url"] == url), None)
@@ -77,8 +155,67 @@ class DataManager:
     def save(self):
         """保存数据"""
         with self._lock:
-            with open(self.filepath, 'w', encoding='utf-8') as f:
-                json.dump(self.data, f, ensure_ascii=False, indent=2)
+            directory = os.path.dirname(os.path.abspath(self.filepath)) or "."
+            os.makedirs(directory, exist_ok=True)
+            fd, temp_path = tempfile.mkstemp(
+                prefix=f".{os.path.basename(self.filepath)}.",
+                suffix=".tmp",
+                dir=directory,
+                text=True,
+            )
+            try:
+                with os.fdopen(fd, 'w', encoding='utf-8') as f:
+                    json.dump(self.data, f, ensure_ascii=False, indent=2)
+                    f.write("\n")
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(temp_path, self.filepath)
+            finally:
+                if os.path.exists(temp_path):
+                    try:
+                        os.remove(temp_path)
+                    except OSError:
+                        pass
+
+    def get_storage_status(self) -> Dict:
+        with self._lock:
+            return {
+                "loadError": self.last_load_error,
+                "backupPath": self.last_backup_path,
+                "urlCount": len(self.data.get("urls", [])),
+                "productCount": len(self.data.get("products", [])),
+            }
+
+    def get_settings(self) -> Dict:
+        with self._lock:
+            settings = self._normalize_settings(self.data.get("settings", {}))
+            return {
+                "autoRefreshMinutes": settings["autoRefreshMinutes"],
+                "refreshConcurrency": settings["refreshConcurrency"],
+                "priceAlerts": [alert.copy() for alert in settings["priceAlerts"]],
+            }
+
+    def update_settings(self, settings: Dict) -> Dict:
+        with self._lock:
+            normalized = self._normalize_settings(settings)
+            self.data["settings"] = normalized
+            self.save()
+            return self.get_settings()
+
+    def update_url(self, old_url: str, new_url: str, name: str) -> tuple[bool, str]:
+        with self._lock:
+            entry = self._find_url_entry(old_url)
+            if not entry:
+                return False, "来源不存在"
+            if old_url != new_url and self._find_url_entry(new_url):
+                return False, "该网址已存在"
+            entry["url"] = new_url
+            entry["name"] = name.strip()
+            for product in self.data["products"]:
+                if product.get("source") == old_url:
+                    product["source"] = new_url
+            self.save()
+            return True, ""
     
     def add_url(self, url: str, name: str = "") -> bool:
         """添加监控网址"""
@@ -101,10 +238,22 @@ class DataManager:
     
     def remove_url(self, url: str):
         """删除监控网址及关联商品"""
+        self.remove_urls([url])
+
+    def remove_urls(self, urls: List[str]) -> int:
+        """批量删除监控网址及关联商品，返回实际删除数量。"""
         with self._lock:
-            self.data["urls"] = [entry for entry in self.data["urls"] if entry["url"] != url]
-            self.data["products"] = [p for p in self.data["products"] if p["source"] != url]
-            self.save()
+            targets = {url for url in urls if url}
+            if not targets:
+                return 0
+
+            before_count = len(self.data["urls"])
+            self.data["urls"] = [entry for entry in self.data["urls"] if entry["url"] not in targets]
+            removed = before_count - len(self.data["urls"])
+            if removed:
+                self.data["products"] = [p for p in self.data["products"] if p.get("source") not in targets]
+                self.save()
+            return removed
 
     def set_url_name(self, url: str, name: str):
         """设置监控网址的自定义名称。"""
@@ -123,6 +272,21 @@ class DataManager:
             entry["lastError"] = error.strip()
             if status == "success":
                 entry["lastRefreshTime"] = datetime.now().isoformat()
+            self.save()
+
+    def get_url_strategy(self, url: str) -> str:
+        with self._lock:
+            entry = self._find_url_entry(url)
+            return entry.get("lastScrapeStrategy", "") if entry else ""
+
+    def set_url_strategy(self, url: str, strategy: str):
+        with self._lock:
+            entry = self._find_url_entry(url)
+            if not entry:
+                return
+            if entry.get("lastScrapeStrategy", "") == strategy:
+                return
+            entry["lastScrapeStrategy"] = strategy
             self.save()
 
     def get_url_display(self, url: str) -> str:
@@ -158,12 +322,34 @@ class DataManager:
             self.data["products"].extend(products)
             self.save()
     
-    def replace_products_for_url(self, url: str, products: List[Dict]):
+    def replace_products_for_url(self, url: str, products: List[Dict]) -> bool:
         """替换指定网址的商品数据，保留网址本身。"""
         with self._lock:
+            existing = [p for p in self.data["products"] if p.get("source") == url]
+            if self._product_snapshots(existing) == self._product_snapshots(products):
+                return False
             self.data["products"] = [p for p in self.data["products"] if p["source"] != url]
             self.data["products"].extend(products)
             self.save()
+            return True
+
+    def _product_snapshots(self, products: List[Dict]) -> List[tuple]:
+        return sorted(
+            (
+                str(product.get("sourceProductId") or product.get("id") or ""),
+                str(product.get("name", "")),
+                self._number_snapshot(product.get("price")),
+                str(product.get("status", "")),
+                str(product.get("source", "")),
+            )
+            for product in products
+        )
+
+    def _number_snapshot(self, value) -> float:
+        try:
+            return round(float(value or 0), 2)
+        except (TypeError, ValueError):
+            return 0.0
 
     def clear_products_for_url(self, url: str):
         """删除指定网址下的全部商品。"""
@@ -207,7 +393,7 @@ class DataManager:
             name = cells[0]
         return name, url
 
-    def import_urls_from_text(self, text: str) -> int:
+    def import_urls_from_text(self, text: str, url_validator: Optional[Callable[[str], bool]] = None) -> int:
         added = 0
         for line in text.splitlines():
             line = line.strip().lstrip("\ufeff")
@@ -223,6 +409,8 @@ class DataManager:
                 name, url = "", line
 
             if not url.startswith(("http://", "https://")):
+                continue
+            if url_validator and not url_validator(url):
                 continue
             if self.add_url(url, name):
                 added += 1
@@ -243,7 +431,7 @@ class DataManager:
     def clear_all(self):
         """清空所有数据"""
         with self._lock:
-            self.data = {"urls": [], "products": []}
+            self.data = {"urls": [], "products": [], "settings": DEFAULT_SETTINGS.copy()}
             self.save()
 
 

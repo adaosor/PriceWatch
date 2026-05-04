@@ -1,0 +1,722 @@
+const PAGE_SIZE = 15;
+const APP_TOKEN = document.querySelector('meta[name="app-token"]')?.content || '';
+let state = {
+    sources: [],
+    products: [],
+    logs: [],
+    settings: { autoRefreshMinutes: 0, refreshConcurrency: 8, priceAlerts: [] },
+    sourceFilter: 'all',
+    selectedSourceId: null,
+    productPage: 1,
+    priceSort: ''
+};
+let importSelectedFile = null;
+let sourceFilterHoldTimer = null;
+let sourceFilterHoldTriggered = false;
+let activeRefreshTaskId = null;
+let refreshPollTimer = null;
+let storageWarningShown = false;
+let autoRefreshTimer = null;
+let settingsFingerprint = '';
+let activeRefreshSilent = false;
+const notifiedAlertKeys = new Set(JSON.parse(localStorage.getItem('price-alert-notified') || '[]'));
+
+function uid() { return Date.now().toString(36) + Math.random().toString(36).substr(2, 9); }
+function formatPrice(p) { return '¥'+Number(p || 0).toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2}); }
+function escapeHtml(s) { const d=document.createElement('div'); d.textContent=s ?? ''; return d.innerHTML; }
+function isValidUrl(s) { try { new URL(s); return true; } catch { return false; } }
+function statusLabel(s) { return {success:'成功',failed:'失败',refreshing:'刷新中',empty:'无商品',pending:'待刷新',idle:'待刷新'}[s]||s; }
+function stockLabel(s) { return {in_stock:'充足',out_of_stock:'缺货',low_stock:'库存低'}[s]||s; }
+function normalizeTime(s) { return (s || '').replace('T', ' ').slice(0, 19); }
+async function handleImportFile(input) {
+    const file = input.files && input.files[0];
+    const fileNameEl = document.getElementById('modal-import-file-name');
+    const textEl = document.getElementById('modal-import-text');
+    if (!file) {
+        importSelectedFile = null;
+        if (fileNameEl) fileNameEl.textContent = '未选择文件';
+        return;
+    }
+    importSelectedFile = file;
+    if (fileNameEl) fileNameEl.textContent = `已选择：${file.name}`;
+    try {
+        const text = await file.text();
+        if (importSelectedFile === file && textEl) {
+            textEl.value = text;
+        }
+    } catch (e) {
+        toast('读取导入文件失败','error');
+    }
+}
+
+async function api(path, options={}) {
+    const init = { headers: { 'Content-Type': 'application/json' }, ...options };
+    init.headers = { ...init.headers, 'X-App-Token': APP_TOKEN };
+    if (init.body && typeof init.body !== 'string') init.body = JSON.stringify(init.body);
+    const res = await fetch(path, init);
+    const text = await res.text();
+    let data = {};
+    try { data = text ? JSON.parse(text) : {}; } catch { data = {}; }
+    if (!res.ok || data.ok === false) throw new Error(data.error || `请求失败: ${res.status}`);
+    return data;
+}
+
+function authPath(path) {
+    const joiner = path.includes('?') ? '&' : '?';
+    return `${path}${joiner}token=${encodeURIComponent(APP_TOKEN)}`;
+}
+
+function normalizeSettings(settings={}) {
+    const interval = Math.max(0, Math.min(1440, parseInt(settings.autoRefreshMinutes || 0, 10) || 0));
+    const concurrency = Math.max(1, Math.min(32, parseInt(settings.refreshConcurrency || 8, 10) || 8));
+    const priceAlerts = Array.isArray(settings.priceAlerts) ? settings.priceAlerts
+        .map((alert, index) => ({
+            id: String(alert.id || `alert-${Date.now()}-${index}`),
+            keyword: String(alert.keyword || '').trim(),
+            targetPrice: Number(alert.targetPrice || 0),
+            enabled: alert.enabled !== false,
+        }))
+        .filter(alert => alert.keyword && alert.targetPrice > 0)
+        : [];
+    return { autoRefreshMinutes: interval, refreshConcurrency: concurrency, priceAlerts };
+}
+
+function applyData(data) {
+    const previousSettings = JSON.stringify(state.settings);
+    state.sources = data.sources || [];
+    state.products = data.products || [];
+    state.logs = data.logs || [];
+    if (data.settings) state.settings = normalizeSettings(data.settings);
+    const nextSettings = JSON.stringify(state.settings);
+    if (nextSettings !== previousSettings || nextSettings !== settingsFingerprint) {
+        settingsFingerprint = nextSettings;
+        configureAutoRefresh();
+    }
+    checkPriceAlerts();
+}
+
+async function loadData() {
+    try {
+        const data = await api('/api/data');
+        applyData(data);
+        if (!storageWarningShown && data.storage?.loadError) {
+            storageWarningShown = true;
+            toast(`数据文件读取失败，已使用空数据启动${data.storage.backupPath ? '，原文件已备份' : ''}`,'warning');
+        }
+    } catch (e) {
+        toast('无法连接本地后端，请用 python server.py 启动', 'error');
+    }
+}
+
+function saveData() {}
+
+function toast(msg, type='info') {
+    const c = document.getElementById('toast-container');
+    const icons = { success:'fa-circle-check', error:'fa-circle-xmark', warning:'fa-triangle-exclamation', info:'fa-circle-info' };
+    const el = document.createElement('div');
+    el.className = `toast-item ${type}`;
+    el.innerHTML = `<i class="fa-solid ${icons[type]||icons.info}"></i><span>${escapeHtml(msg)}</span>`;
+    c.appendChild(el);
+    setTimeout(() => { el.classList.add('out'); setTimeout(()=>el.remove(),300); }, 3500);
+}
+
+function alertRuleRow(alert={}) {
+    const id = escapeHtml(alert.id || '');
+    const keyword = escapeHtml(alert.keyword || '');
+    const targetPrice = alert.targetPrice ? String(alert.targetPrice) : '';
+    const checked = alert.enabled !== false ? 'checked' : '';
+    return `
+        <div class="alert-rule-row grid grid-cols-[1fr_120px_42px_34px] gap-2 items-center" data-alert-id="${id}">
+            <input class="input alert-keyword" placeholder="关键词，如 iPhone" value="${keyword}">
+            <input class="input alert-price" type="number" min="0" step="0.01" placeholder="目标价" value="${escapeHtml(targetPrice)}">
+            <label class="flex items-center justify-center h-[34px]" title="启用提醒">
+                <input class="alert-enabled" type="checkbox" ${checked}>
+            </label>
+            <button class="btn btn-ghost btn-sm px-2 py-1 justify-center" onclick="removeAlertRuleRow(this)" title="删除"><i class="fa-solid fa-trash-can text-[11px]"></i></button>
+        </div>`;
+}
+
+function addAlertRuleRow() {
+    const list = document.getElementById('settings-alert-list');
+    if (!list) return;
+    list.insertAdjacentHTML('beforeend', alertRuleRow({ enabled: true }));
+}
+
+function removeAlertRuleRow(button) {
+    button.closest('.alert-rule-row')?.remove();
+}
+
+function readSettingsForm() {
+    const interval = parseInt(document.getElementById('settings-refresh-minutes')?.value || '0', 10) || 0;
+    const concurrency = parseInt(document.getElementById('settings-refresh-concurrency')?.value || '8', 10) || 8;
+    const priceAlerts = [...document.querySelectorAll('.alert-rule-row')].map((row, index) => {
+        const keyword = row.querySelector('.alert-keyword')?.value.trim() || '';
+        const targetPrice = parseFloat(row.querySelector('.alert-price')?.value || '0') || 0;
+        const enabled = row.querySelector('.alert-enabled')?.checked !== false;
+        return {
+            id: row.dataset.alertId || `alert-${Date.now()}-${index}`,
+            keyword,
+            targetPrice,
+            enabled,
+        };
+    }).filter(alert => alert.keyword && alert.targetPrice > 0);
+    return normalizeSettings({ autoRefreshMinutes: interval, refreshConcurrency: concurrency, priceAlerts });
+}
+
+function showModal(type, data) {
+    const overlay = document.getElementById('modal-overlay');
+    const box = document.getElementById('modal-box');
+    let html = '';
+    if (type === 'add' || type === 'edit') {
+        const isEdit = type === 'edit';
+        html = `
+            <div class="flex items-center justify-between mb-6">
+                <h3 class="text-xl font-bold">${isEdit?'编辑来源':'添加来源'}</h3>
+                <button onclick="hideModal()" class="text-muted hover:text-txt"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <div class="space-y-4">
+                <div>
+                    <label class="block text-sm text-txtSec mb-2">来源名称</label>
+                    <input id="modal-name" class="input" placeholder="可留空，默认显示网址" value="${escapeHtml(data?.name||'')}">
+                </div>
+                <div>
+                    <label class="block text-sm text-txtSec mb-2">来源网址</label>
+                    <input id="modal-url" class="input" placeholder="https://example.com/shop" value="${escapeHtml(data?.url||'')}">
+                </div>
+                <div class="flex justify-end gap-3 pt-4">
+                    <button class="btn btn-ghost" onclick="hideModal()">取消</button>
+                    <button class="btn btn-primary" onclick="${isEdit?`submitEdit('${data.id}')`:'submitAdd()'}">${isEdit?'保存':'添加'}</button>
+                </div>
+            </div>`;
+    } else if (type === 'import') {
+        importSelectedFile = null;
+        html = `
+            <div class="flex items-center justify-between mb-6">
+                <h3 class="text-xl font-bold">批量导入来源</h3>
+                <button onclick="hideModal()" class="text-muted hover:text-txt"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <div class="space-y-3">
+                <div>
+                    <label class="block text-sm text-txtSec mb-2">导入文件</label>
+                    <input id="modal-import-file" class="input" type="file" accept=".csv,.txt,text/csv" onchange="handleImportFile(this)">
+                    <p id="modal-import-file-name" class="text-xs text-txtDim mt-2">未选择文件</p>
+                </div>
+                <div>
+                    <label class="block text-sm text-txtSec mb-2">导入内容</label>
+                    <textarea id="modal-import-text" class="input min-h-[220px]" placeholder="每行一个网址，或粘贴导出的 CSV"></textarea>
+                </div>
+                <p class="text-xs text-txtDim">支持格式：网址；名称,网址；名称&lt;Tab&gt;网址；导出的 CSV 模板（含表头和多列）。重复网址会自动跳过。</p>
+            </div>
+            <div class="flex justify-end gap-3 pt-6">
+                <button class="btn btn-ghost" onclick="hideModal()">取消</button>
+                <button class="btn btn-primary" onclick="submitImport()">导入</button>
+            </div>`;
+    } else if (type === 'logs') {
+        const logHtml = state.logs.length === 0
+            ? '<div class="empty-state"><i class="fa-solid fa-clipboard-list"></i><p>暂无日志记录</p></div>'
+            : state.logs.map(l => `
+                <div class="p-4 rounded-lg bg-bg border border-border mb-3">
+                    <div class="text-xs text-txtDim mb-2">${escapeHtml(normalizeTime(l.time))}</div>
+                    <div class="text-sm text-txtSec mb-1"><i class="fa-solid fa-store mr-1"></i>${escapeHtml(l.sourceName)}</div>
+                    <div class="text-xs text-txtDim mb-2 break-all"><i class="fa-solid fa-link mr-1"></i>${escapeHtml(l.url)}</div>
+                    <div class="text-sm text-danger">${escapeHtml(l.reason)}</div>
+                </div>`).join('');
+        html = `
+            <div class="flex items-center justify-between mb-6">
+                <h3 class="text-xl font-bold">错误日志</h3>
+                <button onclick="hideModal()" class="text-muted hover:text-txt"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <div class="max-h-[50vh] overflow-y-auto">${logHtml}</div>
+            <div class="flex justify-end gap-3 pt-4">
+                <button class="btn btn-danger" onclick="clearLogs()">清空日志</button>
+            </div>`;
+    } else if (type === 'settings') {
+        const settings = normalizeSettings(state.settings);
+        const alertRows = settings.priceAlerts.length
+            ? settings.priceAlerts.map(alert => alertRuleRow(alert)).join('')
+            : alertRuleRow({ enabled: true });
+        html = `
+            <div class="flex items-center justify-between mb-6">
+                <h3 class="text-xl font-bold">设置</h3>
+                <button onclick="hideModal()" class="text-muted hover:text-txt"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <div class="space-y-5">
+                <div>
+                    <label class="block text-sm text-txtSec mb-2">自动刷新间隔</label>
+                    <div class="flex items-center gap-2">
+                        <input id="settings-refresh-minutes" class="input max-w-[160px]" type="number" min="0" max="1440" step="1" value="${settings.autoRefreshMinutes}">
+                        <span class="text-sm text-txtDim">分钟，填 0 表示关闭</span>
+                    </div>
+                </div>
+                <div>
+                    <label class="block text-sm text-txtSec mb-2">批量刷新并发数</label>
+                    <div class="flex items-center gap-2">
+                        <input id="settings-refresh-concurrency" class="input max-w-[160px]" type="number" min="1" max="32" step="1" value="${settings.refreshConcurrency}">
+                        <span class="text-sm text-txtDim">建议 4-12，过高可能触发站点限流</span>
+                    </div>
+                </div>
+                <div>
+                    <div class="flex items-center justify-between mb-2">
+                        <label class="block text-sm text-txtSec">关键词价格提醒</label>
+                        <button class="btn btn-ghost btn-sm" onclick="addAlertRuleRow()"><i class="fa-solid fa-plus text-[10px]"></i>添加</button>
+                    </div>
+                    <div class="grid grid-cols-[1fr_120px_42px_34px] gap-2 text-xs text-txtDim mb-2 px-1">
+                        <span>关键词</span><span>预期价格</span><span>启用</span><span></span>
+                    </div>
+                    <div id="settings-alert-list" class="space-y-2">${alertRows}</div>
+                    <p class="text-xs text-txtDim mt-3">刷新后商品名称或来源名称包含关键词，且价格小于等于预期价格时会提醒；同一规则和商品只提醒一次。</p>
+                </div>
+            </div>
+            <div class="flex justify-end gap-3 pt-6">
+                <button class="btn btn-ghost" onclick="hideModal()">取消</button>
+                <button class="btn btn-primary" onclick="saveSettings()">保存设置</button>
+            </div>`;
+    } else if (type === 'delete-confirm') {
+        html = `
+            <div class="flex items-center gap-3 mb-4 text-danger"><i class="fa-solid fa-triangle-exclamation text-2xl"></i><h3 class="text-xl font-bold">确认删除</h3></div>
+            <p class="text-txtSec mb-2">确定要删除「${escapeHtml(data.name)}」吗？</p>
+            <p class="text-xs text-txtDim mb-6">关联商品数据也会一并删除。</p>
+            <div class="flex justify-end gap-3">
+                <button class="btn btn-ghost" onclick="hideModal()">取消</button>
+                <button class="btn btn-danger" onclick="confirmDelete('${data.id}')">删除</button>
+            </div>`;
+    } else if (type === 'bulk-delete-confirm') {
+        const filtered = getFilteredSources();
+        const label = getSourceFilterLabel();
+        html = `
+            <div class="flex items-center gap-3 mb-4 text-danger"><i class="fa-solid fa-triangle-exclamation text-2xl"></i><h3 class="text-xl font-bold">确认批量删除</h3></div>
+            <p class="text-txtSec mb-2">确定要删除当前筛选「${escapeHtml(label)}」下的 ${filtered.length} 个来源吗？</p>
+            <p class="text-xs text-txtDim mb-6">这些来源关联的商品数据也会一并删除，删除后无法撤销。</p>
+            <div class="flex justify-end gap-3">
+                <button class="btn btn-ghost" onclick="hideModal()">取消</button>
+                <button class="btn btn-danger" onclick="confirmBulkDeleteSources()">确认删除</button>
+            </div>`;
+    }
+    box.innerHTML = html;
+    overlay.classList.add('active');
+    setTimeout(() => { const fi = box.querySelector('input,textarea'); if(fi) fi.focus(); }, 100);
+}
+function hideModal() { document.getElementById('modal-overlay').classList.remove('active'); }
+
+function getFilteredSources() {
+    return state.sourceFilter === 'all' ? state.sources : state.sources.filter(s => s.status === state.sourceFilter);
+}
+
+function getSourceFilterLabel() {
+    return { all: '全部', success: '成功', empty: '无商品', failed: '失败' }[state.sourceFilter] || '当前筛选';
+}
+
+function renderSourceTabs() {
+    const tabs = document.getElementById('source-tabs');
+    const counts = { all: state.sources.length };
+    ['success','empty','failed'].forEach(s => counts[s] = state.sources.filter(x => x.status === s).length);
+    const items = [['all','全部',counts.all],['success','成功',counts.success],['empty','无商品',counts.empty],['failed','失败',counts.failed]];
+    tabs.innerHTML = items.map(([k,l,c]) => `<button class="tab-btn ${state.sourceFilter===k?'active':''}" onclick="setSourceFilter('${k}')" onpointerdown="startSourceFilterHold(event,'${k}')" onpointerup="cancelSourceFilterHold()" onpointerleave="cancelSourceFilterHold()" onpointercancel="cancelSourceFilterHold()" oncontextmenu="event.preventDefault()" title="点击筛选，长按 1 秒删除该筛选下所有来源">${l} <span class="ml-0.5 opacity-60">${c}</span></button>`).join('');
+}
+
+function renderSourceList() {
+    const list = document.getElementById('source-list');
+    const filtered = getFilteredSources();
+    if (filtered.length === 0) { list.innerHTML = '<div class="empty-state"><i class="fa-solid fa-satellite-dish"></i><p>暂无匹配的监控来源</p></div>'; return; }
+    list.innerHTML = filtered.map(s => {
+        const pCount = state.products.filter(p => p.sourceId === s.id).length;
+        const isSelected = state.selectedSourceId === s.id;
+        const statusBadge = s.status === 'refreshing'
+            ? `<span class="badge badge-refreshing"><span class="pulse-dot"></span>刷新中</span>`
+            : `<span class="badge badge-${s.status}">${statusLabel(s.status)}</span>`;
+        return `
+            <div class="src-item rounded-lg px-3 py-3 mb-1.5 cursor-pointer ${isSelected?'selected':''}" data-status="${s.status}" onclick="selectSource('${s.id}')">
+                <div class="flex items-start justify-between gap-2 mb-1.5">
+                    <div class="min-w-0">
+                        <div class="font-semibold text-sm truncate" title="${escapeHtml(s.name)}">${escapeHtml(s.name)}</div>
+                        <div class="text-xs text-txtDim truncate mt-0.5" title="${escapeHtml(s.url)}">${escapeHtml(s.url)}</div>
+                    </div>
+                    ${statusBadge}
+                </div>
+                ${s.failReason ? `<div class="text-xs text-danger/80 mb-2 truncate" title="${escapeHtml(s.failReason)}"><i class="fa-solid fa-circle-exclamation mr-1"></i>${escapeHtml(s.failReason)}</div>` : ''}
+                <div class="flex items-center justify-between mt-2">
+                    <div class="flex items-center gap-3 text-xs text-txtDim">
+                        <span><i class="fa-solid fa-box mr-1"></i>${pCount}</span>
+                        ${s.lastRefresh ? `<span><i class="fa-regular fa-clock mr-1"></i>${escapeHtml(normalizeTime(s.lastRefresh).slice(0,10))}</span>` : ''}
+                    </div>
+                    <div class="flex items-center gap-1" onclick="event.stopPropagation()">
+                        ${s.status !== 'refreshing' ? `<button class="btn btn-ghost btn-sm px-2 py-1" onclick="refreshSource('${s.id}')" title="刷新"><i class="fa-solid fa-arrows-rotate text-[11px]"></i></button>` : ''}
+                        <button class="btn btn-ghost btn-sm px-2 py-1" onclick="showModal('edit', state.sources.find(x=>x.id==='${s.id}'))" title="编辑"><i class="fa-solid fa-pen text-[11px]"></i></button>
+                        <button class="btn btn-ghost btn-sm px-2 py-1 hover:!text-danger hover:!border-danger/30" onclick="showModal('delete-confirm', state.sources.find(x=>x.id==='${s.id}'))" title="删除"><i class="fa-solid fa-trash-can text-[11px]"></i></button>
+                        <a href="${escapeHtml(s.url)}" target="_blank" rel="noopener" class="btn btn-ghost btn-sm px-2 py-1" title="打开网址"><i class="fa-solid fa-arrow-up-right-from-square text-[11px]"></i></a>
+                    </div>
+                </div>
+            </div>`;
+    }).join('');
+}
+
+function renderSourceStats() {
+    const el = document.getElementById('source-stats');
+    const total = state.sources.length;
+    const success = state.sources.filter(s => s.status === 'success').length;
+    const failed = state.sources.filter(s => s.status === 'failed').length;
+    el.innerHTML = `<span>共 ${total} 个来源</span><span><span class="text-accent">${success} 成功</span> / <span class="text-danger">${failed} 失败</span> / ${state.products.length} 商品</span>`;
+}
+
+function renderSourceDropdown() {
+    const sel = document.getElementById('f-source');
+    const cv = sel.value;
+    sel.innerHTML = '<option value="">全部来源</option>' + state.sources.map(s => `<option value="${s.id}" ${s.id===cv?'selected':''}>${escapeHtml(s.name)}</option>`).join('');
+}
+
+function getFilteredProducts() {
+    const f = {
+        source: document.getElementById('f-source').value,
+        stock: document.getElementById('f-stock').value,
+        updateTime: document.getElementById('f-update-time').value,
+        min: parseFloat(document.getElementById('f-price-min').value),
+        max: parseFloat(document.getElementById('f-price-max').value),
+        keyword: document.getElementById('f-keyword').value.trim().toLowerCase(),
+    };
+    const nowMs = Date.now();
+    let result = state.products.filter(p => {
+        if (f.source && p.sourceId !== f.source) return false;
+        if (f.stock === 'available') { if (p.stockStatus !== 'in_stock' && p.stockStatus !== 'low_stock') return false; }
+        else if (f.stock && p.stockStatus !== f.stock) return false;
+        if (!Number.isNaN(f.min) && Number(p.price) < f.min) return false;
+        if (!Number.isNaN(f.max) && Number(p.price) > f.max) return false;
+        if (f.updateTime) {
+            const pt = new Date(String(p.updateTime || '').replace(/-/g,'/').replace('T',' ')).getTime();
+            const days = {today:1,'3days':3,'7days':7,'30days':30};
+            if (!pt || nowMs - pt > (days[f.updateTime]||999)*86400000) return false;
+        }
+        if (f.keyword && !p.name.toLowerCase().includes(f.keyword) && !p.sourceName.toLowerCase().includes(f.keyword)) return false;
+        return true;
+    });
+    if (state.priceSort === 'asc') result.sort((a,b)=>a.price-b.price);
+    if (state.priceSort === 'desc') result.sort((a,b)=>b.price-a.price);
+    return result;
+}
+
+function renderProductTable() {
+    const wrap = document.getElementById('product-table-wrap');
+    const filtered = getFilteredProducts();
+    document.getElementById('product-count').textContent = filtered.length + ' 件';
+    const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+    if (state.productPage > totalPages) state.productPage = totalPages;
+    const start = (state.productPage - 1) * PAGE_SIZE;
+    const pageItems = filtered.slice(start, start + PAGE_SIZE);
+    if (pageItems.length === 0) { wrap.innerHTML = '<div class="empty-state"><i class="fa-solid fa-box-open"></i><p>暂无匹配商品</p></div>'; renderPagination(0,1); return; }
+    const sortClass = state.priceSort ? 'active' + (state.priceSort === 'desc' ? ' desc' : '') : '';
+    wrap.innerHTML = `
+        <table class="w-full text-sm">
+            <thead class="sticky top-0 bg-bg z-10">
+                <tr class="text-left text-txtSec border-b border-border">
+                    <th class="py-3 pr-4 font-medium">商品名称</th>
+                    <th class="py-3 pr-4 font-medium sort-th ${sortClass}" onclick="togglePriceSort()" title="点击切换价格排序">价格 <i class="fa-solid fa-arrow-up sort-icon"></i></th>
+                    <th class="py-3 pr-4 font-medium">库存</th>
+                    <th class="py-3 pr-4 font-medium">来源</th>
+                    <th class="py-3 pr-4 font-medium">更新时间</th>
+                    <th class="py-3 font-medium text-center">操作</th>
+                </tr>
+            </thead>
+            <tbody>
+                ${pageItems.map(p => `
+                    <tr class="tbl-row border-b border-border/60">
+                        <td class="py-3 pr-4"><div class="truncate max-w-[340px]" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</div></td>
+                        <td class="py-3 pr-4 font-medium text-accent whitespace-nowrap">${formatPrice(p.price)}</td>
+                        <td class="py-3 pr-4"><span class="badge badge-${p.stockStatus==='in_stock'?'instock':p.stockStatus==='out_of_stock'?'outstock':'lowstock'}">${stockLabel(p.stockStatus)}</span></td>
+                        <td class="py-3 pr-4"><div class="truncate max-w-[160px] text-txtSec" title="${escapeHtml(p.sourceName)}">${escapeHtml(p.sourceName)}</div></td>
+                        <td class="py-3 pr-4 text-txtDim text-xs whitespace-nowrap">${escapeHtml(normalizeTime(p.updateTime))}</td>
+                        <td class="py-3 text-center">
+                            <a href="${escapeHtml(p.sourceUrl)}" target="_blank" rel="noopener" class="text-muted hover:text-accent transition-colors" title="打开来源网址"><i class="fa-solid fa-arrow-up-right-from-square"></i></a>
+                        </td>
+                    </tr>`).join('')}
+            </tbody>
+        </table>`;
+    renderPagination(filtered.length, totalPages);
+}
+
+function togglePriceSort() {
+    if (state.priceSort === '') state.priceSort = 'asc';
+    else if (state.priceSort === 'asc') state.priceSort = 'desc';
+    else state.priceSort = '';
+    state.productPage = 1;
+    renderProductTable();
+}
+
+function renderPagination(total, totalPages) {
+    const bar = document.getElementById('pagination-bar');
+    if (total === 0) { bar.innerHTML = ''; return; }
+    const start = (state.productPage-1)*PAGE_SIZE+1;
+    const end = Math.min(state.productPage*PAGE_SIZE, total);
+    let pagesHtml = '';
+    if (totalPages <= 7) for (let i=1;i<=totalPages;i++) pagesHtml += pageBtn(i);
+    else {
+        pagesHtml += pageBtn(1);
+        if (state.productPage > 3) pagesHtml += '<span class="text-txtDim px-1">...</span>';
+        const s = Math.max(2, state.productPage-1), e = Math.min(totalPages-1, state.productPage+1);
+        for (let i=s;i<=e;i++) pagesHtml += pageBtn(i);
+        if (state.productPage < totalPages-2) pagesHtml += '<span class="text-txtDim px-1">...</span>';
+        pagesHtml += pageBtn(totalPages);
+    }
+    bar.innerHTML = `<span class="text-xs text-txtDim">显示 ${start}-${end}，共 ${total} 条</span><div class="flex items-center gap-1"><button class="btn btn-ghost btn-sm px-2 py-1 ${state.productPage<=1?'opacity-30 pointer-events-none':''}" onclick="goPage(${state.productPage-1})"><i class="fa-solid fa-chevron-left text-[10px]"></i></button>${pagesHtml}<button class="btn btn-ghost btn-sm px-2 py-1 ${state.productPage>=totalPages?'opacity-30 pointer-events-none':''}" onclick="goPage(${state.productPage+1})"><i class="fa-solid fa-chevron-right text-[10px]"></i></button></div>`;
+}
+function pageBtn(n) { return `<button class="btn btn-sm px-2.5 py-1 ${n===state.productPage?'btn-primary':'btn-ghost'}" onclick="goPage(${n})">${n}</button>`; }
+
+function render() { renderSourceTabs(); renderSourceList(); renderSourceStats(); renderSourceDropdown(); renderProductTable(); }
+function startSourceFilterHold(event, filter) {
+    if (event.button !== undefined && event.button !== 0) return;
+    cancelSourceFilterHold();
+    sourceFilterHoldTriggered = false;
+    sourceFilterHoldTimer = setTimeout(() => {
+        sourceFilterHoldTimer = null;
+        sourceFilterHoldTriggered = true;
+        state.sourceFilter = filter;
+        renderSourceTabs();
+        renderSourceList();
+        if (getFilteredSources().length === 0) {
+            toast('当前筛选下没有可删除的来源','warning');
+            setTimeout(() => { sourceFilterHoldTriggered = false; }, 800);
+            return;
+        }
+        showModal('bulk-delete-confirm');
+        setTimeout(() => { sourceFilterHoldTriggered = false; }, 800);
+    }, 1000);
+}
+function cancelSourceFilterHold() {
+    if (sourceFilterHoldTimer) {
+        clearTimeout(sourceFilterHoldTimer);
+        sourceFilterHoldTimer = null;
+    }
+}
+function setSourceFilter(f) {
+    if (sourceFilterHoldTriggered) {
+        sourceFilterHoldTriggered = false;
+        return;
+    }
+    state.sourceFilter = f;
+    renderSourceTabs();
+    renderSourceList();
+}
+function selectSource(id) { state.selectedSourceId = state.selectedSourceId === id ? null : id; document.getElementById('f-source').value = state.selectedSourceId || ''; state.productPage = 1; renderSourceList(); renderProductTable(); }
+function onProductFilterChange() { state.productPage = 1; state.selectedSourceId = document.getElementById('f-source').value || null; renderSourceList(); renderProductTable(); }
+function resetProductFilters() { ['f-source','f-stock','f-update-time','f-price-min','f-price-max','f-keyword'].forEach(id=>document.getElementById(id).value=''); state.selectedSourceId = null; state.priceSort = ''; state.productPage = 1; renderSourceList(); renderProductTable(); }
+function goPage(n) { const totalPages = Math.max(1, Math.ceil(getFilteredProducts().length / PAGE_SIZE)); if (n < 1 || n > totalPages) return; state.productPage = n; renderProductTable(); document.getElementById('product-table-wrap').scrollTop = 0; }
+
+async function submitAdd() {
+    const name = document.getElementById('modal-name').value.trim();
+    const url = document.getElementById('modal-url').value.trim();
+    if (!url) { toast('请输入来源网址','warning'); return; }
+    if (!isValidUrl(url)) { toast('网址格式不正确','error'); return; }
+    try {
+        const res = await api('/api/sources', {method:'POST', body:{name, url}});
+        applyData(res.data);
+        hideModal();
+        render();
+        if (!res.created) toast('来源已存在','info');
+        else if (res.refreshOk) toast('来源已添加并刷新成功','success');
+        else toast(`来源已添加，自动刷新失败：${res.refreshError || '未识别到商品信息'}`,'warning');
+    }
+    catch(e) { toast(e.message,'error'); }
+}
+
+async function submitEdit(id) {
+    const name = document.getElementById('modal-name').value.trim();
+    const url = document.getElementById('modal-url').value.trim();
+    if (!url) { toast('请输入来源网址','warning'); return; }
+    if (!isValidUrl(url)) { toast('网址格式不正确','error'); return; }
+    try { const res = await api('/api/sources', {method:'PUT', body:{id, name, url}}); applyData(res.data); hideModal(); render(); toast('来源已更新','success'); }
+    catch(e) { toast(e.message,'error'); }
+}
+
+async function confirmDelete(id) { try { const res = await api('/api/sources', {method:'DELETE', body:{id}}); applyData(res.data); hideModal(); render(); toast('来源已删除','success'); } catch(e) { toast(e.message,'error'); } }
+
+async function confirmBulkDeleteSources() {
+    const urls = getFilteredSources().map(s => s.url).filter(Boolean);
+    if (urls.length === 0) { hideModal(); toast('当前筛选下没有可删除的来源','warning'); return; }
+    try {
+        const res = await api('/api/sources', {method:'DELETE', body:{urls}});
+        applyData(res.data);
+        if (state.selectedSourceId && !state.sources.some(s => s.id === state.selectedSourceId)) {
+            state.selectedSourceId = null;
+            const sourceFilter = document.getElementById('f-source');
+            if (sourceFilter) sourceFilter.value = '';
+        }
+        hideModal();
+        render();
+        toast(`已删除 ${res.removed || urls.length} 个来源`,'success');
+    } catch(e) {
+        toast(e.message,'error');
+    }
+}
+
+async function saveSettings() {
+    const settings = readSettingsForm();
+    try {
+        const res = await api('/api/settings', {method:'POST', body:{settings}});
+        applyData(res.data || { settings: res.settings });
+        hideModal();
+        render();
+        maybeRequestNotificationPermission();
+        toast('设置已保存','success');
+    } catch(e) {
+        toast(e.message,'error');
+    }
+}
+
+function configureAutoRefresh() {
+    if (autoRefreshTimer) {
+        clearInterval(autoRefreshTimer);
+        autoRefreshTimer = null;
+    }
+    const minutes = Number(state.settings?.autoRefreshMinutes || 0);
+    if (minutes > 0) {
+        autoRefreshTimer = setInterval(() => refreshAll(true), minutes * 60000);
+    }
+}
+
+function maybeRequestNotificationPermission() {
+    if (!('Notification' in window)) return;
+    if (Notification.permission === 'default' && (state.settings.priceAlerts || []).some(alert => alert.enabled)) {
+        Notification.requestPermission().catch(() => {});
+    }
+}
+
+function persistNotifiedAlertKeys() {
+    const values = [...notifiedAlertKeys].slice(-500);
+    localStorage.setItem('price-alert-notified', JSON.stringify(values));
+}
+
+function notifyPriceAlert(alert, product) {
+    const title = '价格提醒';
+    const body = `${product.name} 已到 ${formatPrice(product.price)}，目标 ${formatPrice(alert.targetPrice)}`;
+    toast(`${alert.keyword} 到价：${product.name} ${formatPrice(product.price)}`, 'warning');
+    if (!('Notification' in window)) return;
+    if (Notification.permission === 'granted') {
+        new Notification(title, { body });
+    } else if (Notification.permission === 'default') {
+        Notification.requestPermission().then(permission => {
+            if (permission === 'granted') new Notification(title, { body });
+        }).catch(() => {});
+    }
+}
+
+function checkPriceAlerts() {
+    const alerts = state.settings?.priceAlerts || [];
+    if (!alerts.length || !state.products.length) return;
+    for (const alert of alerts) {
+        if (!alert.enabled || !alert.keyword || !(Number(alert.targetPrice) > 0)) continue;
+        const keyword = alert.keyword.toLowerCase();
+        for (const product of state.products) {
+            const haystack = `${product.name || ''} ${product.sourceName || ''}`.toLowerCase();
+            if (!haystack.includes(keyword)) continue;
+            if (Number(product.price || 0) > Number(alert.targetPrice)) continue;
+            const key = `${alert.id}:${product.id}:${alert.targetPrice}`;
+            if (notifiedAlertKeys.has(key)) continue;
+            notifiedAlertKeys.add(key);
+            notifyPriceAlert(alert, product);
+        }
+    }
+    persistNotifiedAlertKeys();
+}
+
+async function refreshSource(id) {
+    const source = state.sources.find(s => s.id === id);
+    if (!source || source.status === 'refreshing') return;
+    source.status = 'refreshing'; source.failReason = ''; render();
+    try { const res = await api('/api/refresh', {method:'POST', body:{id}}); applyData(res.data); render(); toast(res.ok ? `「${source.name}」刷新成功` : `「${source.name}」刷新失败`, res.ok ? 'success' : 'error'); }
+    catch(e) { toast(e.message,'error'); await init(); }
+}
+
+function clearRefreshPoll() {
+    if (refreshPollTimer) {
+        clearTimeout(refreshPollTimer);
+        refreshPollTimer = null;
+    }
+}
+
+function summarizeRefreshTask(task) {
+    return `成功 ${task.ok || 0}，失败 ${task.failed || 0}`;
+}
+
+async function pollRefreshTask(taskId) {
+    clearRefreshPoll();
+    try {
+        const res = await api(`/api/refresh_task?id=${encodeURIComponent(taskId)}`);
+        applyData(res.data);
+        render();
+        const task = res.task;
+        if (task && task.status === 'running') {
+            activeRefreshTaskId = task.id;
+            refreshPollTimer = setTimeout(() => pollRefreshTask(task.id), 1200);
+            return;
+        }
+        activeRefreshTaskId = null;
+        if (task && !activeRefreshSilent) toast(`批量刷新完成：${summarizeRefreshTask(task)}`, task.failed ? 'warning' : 'success');
+        activeRefreshSilent = false;
+    } catch(e) {
+        activeRefreshTaskId = null;
+        if (!activeRefreshSilent) toast(e.message, 'error');
+        activeRefreshSilent = false;
+    }
+}
+
+async function refreshAll(silent=false) {
+    if (activeRefreshTaskId) {
+        if (!silent) toast('批量刷新仍在后台运行','info');
+        return;
+    }
+    try {
+        activeRefreshSilent = silent;
+        if (!silent) toast('批量刷新已在后台开始','info');
+        const res = await api('/api/refresh_all', {method:'POST', body:{}});
+        applyData(res.data);
+        render();
+        const task = res.task;
+        if (!task || task.total === 0) {
+            activeRefreshSilent = false;
+            if (!silent) toast('没有可刷新的来源','info');
+            return;
+        }
+        activeRefreshTaskId = task.id;
+        if (task.status === 'running') {
+            refreshPollTimer = setTimeout(() => pollRefreshTask(task.id), 1200);
+        } else {
+            activeRefreshTaskId = null;
+            if (!silent) toast(`批量刷新完成：${summarizeRefreshTask(task)}`, task.failed ? 'warning' : 'success');
+            activeRefreshSilent = false;
+        }
+    } catch(e) {
+        activeRefreshTaskId = null;
+        activeRefreshSilent = false;
+        if (!silent) toast(e.message,'error');
+    }
+}
+async function submitImport() {
+    try {
+        let text = document.getElementById('modal-import-text').value.trim();
+        if (!text && importSelectedFile) {
+            text = (await importSelectedFile.text()).trim();
+            const textEl = document.getElementById('modal-import-text');
+            if (textEl) textEl.value = text;
+        }
+        if (!text) { toast('请输入导入内容','warning'); return; }
+        const res = await api('/api/import', {method:'POST', body:{text}});
+        applyData(res.data);
+        hideModal();
+        render();
+        importSelectedFile = null;
+        toast(`成功导入 ${res.added || 0} 个来源`,'success');
+    } catch(e) {
+        toast(e.message,'error');
+    }
+}
+async function exportSources() {
+    try {
+        const res = await api('/api/export', {method:'POST', body:{}});
+        toast(`已导出 ${res.filename || 'monitor_urls_export.csv'}`,'success');
+    } catch(e) {
+        window.location.href = authPath('/api/export');
+    }
+}
+async function clearLogs() { try { const res = await api('/api/logs/clear', {method:'POST', body:{}}); applyData(res.data); showModal('logs'); toast('日志已清空','success'); } catch(e) { toast(e.message,'error'); } }
+
+document.addEventListener('keydown', e => { if (e.key === 'Escape') hideModal(); if ((e.ctrlKey||e.metaKey) && e.key === 'n') { e.preventDefault(); showModal('add'); } });
+async function init() { await loadData(); render(); }
+init();

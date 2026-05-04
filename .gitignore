@@ -1,7 +1,8 @@
 __pycache__/
 *.py[cod]
 build/
+dist/
 logs/
-dist/logs/
-dist/ProductMonitorServer.exe
 monitor_urls_export.csv
+*.corrupt-*.bak
+.*.tmp

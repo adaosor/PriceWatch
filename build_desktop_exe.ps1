@@ -15,15 +15,16 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 python -m PyInstaller `
-  --name ProductMonitorDesktop `
+  --name PriceWatch `
   --onefile `
   --windowed `
   --clean `
   --add-data "index.html;." `
+  --add-data "assets;assets" `
   --add-data "monitor_data.json;." `
   --hidden-import "webview.platforms.edgechromium" `
   desktop_app.py
 
 Write-Host ""
-Write-Host "Build finished: $projectRoot\dist\ProductMonitorDesktop.exe"
+Write-Host "Build finished: $projectRoot\dist\PriceWatch.exe"
 Write-Host "Run it directly to open the desktop window."

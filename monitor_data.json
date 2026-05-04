@@ -1,0 +1,9 @@
+{
+  "urls": [],
+  "products": [],
+  "settings": {
+    "autoRefreshMinutes": 0,
+    "refreshConcurrency": 8,
+    "priceAlerts": []
+  }
+}

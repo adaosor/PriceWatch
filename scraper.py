@@ -6,6 +6,8 @@ import gzip
 import hashlib
 import json
 import re
+import socket
+import time
 import zlib
 from datetime import datetime
 from html import unescape
@@ -24,6 +26,9 @@ class ProductScraper:
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,application/json;q=0.8,*/*;q=0.7",
         "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
     }
+    RETRY_COUNT = 3
+    RETRY_BACKOFF_SECONDS = 0.8
+    TRANSIENT_HTTP_CODES = {408, 429, 500, 502, 503, 504}
 
     PRICE_RE = re.compile(r"(?:¥|￥|价格|售价|price|amount|money)\s*[:：]?\s*(\d+(?:\.\d{1,2})?)", re.I)
     JSON_OBJECT_RE = re.compile(r"\{[^{}]*(?:price|amount|money|库存|stock|status)[^{}]*\}", re.I)
@@ -33,24 +38,37 @@ class ProductScraper:
         return await asyncio.to_thread(ProductScraper._scrape_sync, url)
 
     @staticmethod
-    def _scrape_sync(url: str) -> List[Dict]:
-        shop_products = ProductScraper._scrape_shop_api(url)
-        if shop_products is not None:
-            return shop_products
+    def _scrape_sync(url: str, preferred_strategy: str = "") -> List[Dict]:
+        products, _strategy = ProductScraper.scrape_with_strategy(url, preferred_strategy)
+        return products
 
-        storefront_products = ProductScraper._scrape_storefront_api(url)
-        if storefront_products is not None:
-            return storefront_products
+    @staticmethod
+    def scrape_with_strategy(url: str, preferred_strategy: str = "") -> tuple[List[Dict], str]:
+        strategies = ["shop_api", "storefront_api", "getacc_shop", "html"]
+        if preferred_strategy in strategies:
+            strategies = [preferred_strategy] + [name for name in strategies if name != preferred_strategy]
 
-        getacc_products = ProductScraper._scrape_getacc_shop(url)
-        if getacc_products is not None:
-            return getacc_products
+        for strategy in strategies:
+            products = ProductScraper._scrape_by_strategy(strategy, url)
+            if products is not None:
+                return ProductScraper._dedupe_products(products), strategy
+        return [], "html"
 
+    @staticmethod
+    def _scrape_by_strategy(strategy: str, url: str) -> Optional[List[Dict]]:
+        if strategy == "shop_api":
+            return ProductScraper._scrape_shop_api(url)
+        if strategy == "storefront_api":
+            return ProductScraper._scrape_storefront_api(url)
+        if strategy == "getacc_shop":
+            return ProductScraper._scrape_getacc_shop(url)
+        if strategy != "html":
+            return None
         html = ProductScraper._fetch(url)
         products = ProductScraper._parse_json_like_products(html, url)
         if not products:
             products = ProductScraper._parse_text_products(html, url)
-        return ProductScraper._dedupe_products(products)
+        return products
 
     @staticmethod
     def _scrape_storefront_api(url: str) -> Optional[List[Dict]]:
@@ -179,19 +197,13 @@ class ProductScraper:
             method="POST",
         )
         try:
-            with urlopen(request, timeout=15) as response:
-                raw_bytes = response.read()
-                encoding = (response.headers.get("Content-Encoding") or "").lower()
-                if encoding == "gzip" or raw_bytes.startswith(b"\x1f\x8b"):
-                    raw_bytes = gzip.decompress(raw_bytes)
-                elif encoding == "deflate":
-                    raw_bytes = zlib.decompress(raw_bytes)
-                charset = response.headers.get_content_charset()
-                raw = ProductScraper._decode_response(raw_bytes, charset)
-                response_cookies = []
-                for cookie_header in response.headers.get_all("Set-Cookie", []):
-                    response_cookies.append(cookie_header.split(";", 1)[0])
-                return raw, response_cookies
+            raw_bytes, headers = ProductScraper._open_with_retries(request, 15, "接口请求失败")
+            raw_bytes = ProductScraper._decode_body(raw_bytes, headers)
+            raw = ProductScraper._decode_response(raw_bytes, headers.get_content_charset())
+            response_cookies = []
+            for cookie_header in headers.get_all("Set-Cookie", []):
+                response_cookies.append(cookie_header.split(";", 1)[0])
+            return raw, response_cookies
         except HTTPError as ex:
             raise RuntimeError(f"HTTP {ex.code}: 接口请求失败")
         except URLError as ex:
@@ -295,15 +307,10 @@ class ProductScraper:
             },
         )
         try:
-            with urlopen(request, timeout=timeout) as response:
-                raw_bytes = response.read()
-                encoding = (response.headers.get("Content-Encoding") or "").lower()
-                if encoding == "gzip" or raw_bytes.startswith(b"\x1f\x8b"):
-                    raw_bytes = gzip.decompress(raw_bytes)
-                elif encoding == "deflate":
-                    raw_bytes = zlib.decompress(raw_bytes)
-                raw = ProductScraper._decode_response(raw_bytes, response.headers.get_content_charset())
-                return json.loads(raw)
+            raw_bytes, headers = ProductScraper._open_with_retries(request, timeout, "接口请求失败")
+            raw_bytes = ProductScraper._decode_body(raw_bytes, headers)
+            raw = ProductScraper._decode_response(raw_bytes, headers.get_content_charset())
+            return json.loads(raw)
         except json.JSONDecodeError:
             raise RuntimeError("接口返回不是有效 JSON")
         except HTTPError as ex:
@@ -338,16 +345,58 @@ class ProductScraper:
     def _fetch(url: str) -> str:
         request = Request(url, headers=ProductScraper.HEADERS)
         try:
-            with urlopen(request, timeout=15) as response:
-                raw = response.read()
-                charset = response.headers.get_content_charset() or "utf-8"
-                return raw.decode(charset, errors="ignore")
+            raw, headers = ProductScraper._open_with_retries(request, 15, "无法访问页面")
+            raw = ProductScraper._decode_body(raw, headers)
+            charset = headers.get_content_charset() or "utf-8"
+            return raw.decode(charset, errors="ignore")
         except HTTPError as ex:
             raise RuntimeError(f"HTTP {ex.code}: 无法访问页面")
         except URLError as ex:
             raise RuntimeError(f"网络错误: {ex.reason}")
         except Exception as ex:
             raise RuntimeError(f"请求失败: {ex}")
+
+    @staticmethod
+    def _open_with_retries(request: Request, timeout: int, failure_label: str):
+        last_error = ""
+        for attempt in range(ProductScraper.RETRY_COUNT):
+            try:
+                return ProductScraper._open_with_urllib(request, timeout)
+            except HTTPError as ex:
+                last_error = f"HTTP {ex.code}: {failure_label}"
+                if ex.code not in ProductScraper.TRANSIENT_HTTP_CODES:
+                    raise RuntimeError(last_error)
+            except (URLError, TimeoutError, socket.timeout) as ex:
+                reason = getattr(ex, "reason", ex)
+                last_error = f"network error: {reason}"
+            except RuntimeError as ex:
+                last_error = str(ex)
+                if not ProductScraper._is_transient_runtime_error(last_error):
+                    raise
+
+            if attempt < ProductScraper.RETRY_COUNT - 1:
+                time.sleep(ProductScraper.RETRY_BACKOFF_SECONDS * (attempt + 1))
+
+        raise RuntimeError(f"{last_error}，已重试 {ProductScraper.RETRY_COUNT} 次")
+
+    @staticmethod
+    def _open_with_urllib(request: Request, timeout: int):
+        with urlopen(request, timeout=timeout) as response:
+            return response.read(), response.headers
+
+    @staticmethod
+    def _is_transient_runtime_error(message: str) -> bool:
+        lowered = message.lower()
+        return "network error" in lowered or "网络错误" in message or any(f"HTTP {code}" in message for code in ProductScraper.TRANSIENT_HTTP_CODES)
+
+    @staticmethod
+    def _decode_body(raw_bytes: bytes, headers) -> bytes:
+        encoding = (headers.get("Content-Encoding") or "").lower()
+        if encoding == "gzip" or raw_bytes.startswith(b"\x1f\x8b"):
+            return gzip.decompress(raw_bytes)
+        if encoding == "deflate":
+            return zlib.decompress(raw_bytes)
+        return raw_bytes
 
     @staticmethod
     def _parse_json_like_products(html: str, url: str) -> List[Dict]:
