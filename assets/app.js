@@ -74,11 +74,27 @@ function normalizeSettings(settings={}) {
             id: String(alert.id || `alert-${Date.now()}-${index}`),
             keyword: String(alert.keyword || '').trim(),
             targetPrice: Number(alert.targetPrice || 0),
+            stockStatus: normalizeAlertStockStatus(alert.stockStatus || 'any'),
             enabled: alert.enabled !== false,
         }))
         .filter(alert => alert.keyword && alert.targetPrice > 0)
         : [];
     return { autoRefreshMinutes: interval, refreshConcurrency: concurrency, priceAlerts };
+}
+
+function normalizeAlertStockStatus(status='any') {
+    const value = String(status || 'any');
+    return ['any','available','in_stock','low_stock','out_of_stock'].includes(value) ? value : 'any';
+}
+
+function alertStockLabel(status='any') {
+    return {
+        any: '任意',
+        available: '有货',
+        in_stock: '充足',
+        low_stock: '库存低',
+        out_of_stock: '缺货',
+    }[normalizeAlertStockStatus(status)] || '任意';
 }
 
 function applyData(data) {
@@ -124,11 +140,16 @@ function alertRuleRow(alert={}) {
     const id = escapeHtml(alert.id || '');
     const keyword = escapeHtml(alert.keyword || '');
     const targetPrice = alert.targetPrice ? String(alert.targetPrice) : '';
+    const stockStatus = normalizeAlertStockStatus(alert.stockStatus || 'any');
     const checked = alert.enabled !== false ? 'checked' : '';
+    const stockOptions = ['any','available','in_stock','low_stock','out_of_stock']
+        .map(value => `<option value="${value}" ${value === stockStatus ? 'selected' : ''}>${alertStockLabel(value)}</option>`)
+        .join('');
     return `
-        <div class="alert-rule-row grid grid-cols-[1fr_120px_42px_34px] gap-2 items-center" data-alert-id="${id}">
+        <div class="alert-rule-row grid grid-cols-[1fr_110px_120px_42px_34px] gap-2 items-center" data-alert-id="${id}">
             <input class="input alert-keyword" placeholder="关键词，如 iPhone" value="${keyword}">
             <input class="input alert-price" type="number" min="0" step="0.01" placeholder="目标价" value="${escapeHtml(targetPrice)}">
+            <select class="input alert-stock">${stockOptions}</select>
             <label class="flex items-center justify-center h-[34px]" title="启用提醒">
                 <input class="alert-enabled" type="checkbox" ${checked}>
             </label>
@@ -152,11 +173,13 @@ function readSettingsForm() {
     const priceAlerts = [...document.querySelectorAll('.alert-rule-row')].map((row, index) => {
         const keyword = row.querySelector('.alert-keyword')?.value.trim() || '';
         const targetPrice = parseFloat(row.querySelector('.alert-price')?.value || '0') || 0;
+        const stockStatus = normalizeAlertStockStatus(row.querySelector('.alert-stock')?.value || 'any');
         const enabled = row.querySelector('.alert-enabled')?.checked !== false;
         return {
             id: row.dataset.alertId || `alert-${Date.now()}-${index}`,
             keyword,
             targetPrice,
+            stockStatus,
             enabled,
         };
     }).filter(alert => alert.keyword && alert.targetPrice > 0);
@@ -260,11 +283,11 @@ function showModal(type, data) {
                         <label class="block text-sm text-txtSec">关键词价格提醒</label>
                         <button class="btn btn-ghost btn-sm" onclick="addAlertRuleRow()"><i class="fa-solid fa-plus text-[10px]"></i>添加</button>
                     </div>
-                    <div class="grid grid-cols-[1fr_120px_42px_34px] gap-2 text-xs text-txtDim mb-2 px-1">
-                        <span>关键词</span><span>预期价格</span><span>启用</span><span></span>
+                    <div class="grid grid-cols-[1fr_110px_120px_42px_34px] gap-2 text-xs text-txtDim mb-2 px-1">
+                        <span>关键词</span><span>预期价格</span><span>库存状态</span><span>启用</span><span></span>
                     </div>
                     <div id="settings-alert-list" class="space-y-2">${alertRows}</div>
-                    <p class="text-xs text-txtDim mt-3">刷新后商品名称或来源名称包含关键词，且价格小于等于预期价格时会提醒；同一规则和商品只提醒一次。</p>
+                    <p class="text-xs text-txtDim mt-3">刷新后商品名称或来源名称包含关键词，价格小于等于预期价格，且库存状态匹配时会提醒；同一规则和商品只提醒一次。</p>
                 </div>
             </div>
             <div class="flex justify-end gap-3 pt-6">
@@ -583,10 +606,19 @@ function persistNotifiedAlertKeys() {
     localStorage.setItem('price-alert-notified', JSON.stringify(values));
 }
 
-function notifyPriceAlert(alert, product) {
+function alertKeywordKey(alert) {
+    return `keyword:${String(alert.keyword || '').trim().toLowerCase()}`;
+}
+
+function notifyPriceAlert(alert, products) {
+    const matchedProducts = [...products].sort((a,b) => Number(a.price || 0) - Number(b.price || 0));
+    const product = matchedProducts[0];
+    if (!product) return;
     const title = '价格提醒';
-    const body = `${product.name} 已到 ${formatPrice(product.price)}，目标 ${formatPrice(alert.targetPrice)}`;
-    toast(`${alert.keyword} 到价：${product.name} ${formatPrice(product.price)}`, 'warning');
+    const countText = matchedProducts.length > 1 ? `等 ${matchedProducts.length} 个商品` : '';
+    const body = `${product.name}${countText} 已到 ${formatPrice(product.price)}，目标 ${formatPrice(alert.targetPrice)}，库存：${stockLabel(product.stockStatus)}`;
+    toast(`${alert.keyword} 到价：${product.name}${countText} ${formatPrice(product.price)}`, 'warning');
+    api('/api/notify', {method:'POST', body:{title, message: body}}).catch(() => {});
     if (!('Notification' in window)) return;
     if (Notification.permission === 'granted') {
         new Notification(title, { body });
@@ -597,20 +629,32 @@ function notifyPriceAlert(alert, product) {
     }
 }
 
+function alertMatchesStock(alert, product) {
+    const status = normalizeAlertStockStatus(alert.stockStatus || 'any');
+    if (status === 'any') return true;
+    if (status === 'available') return product.stockStatus === 'in_stock' || product.stockStatus === 'low_stock';
+    return product.stockStatus === status;
+}
+
 function checkPriceAlerts() {
     const alerts = state.settings?.priceAlerts || [];
     if (!alerts.length || !state.products.length) return;
     for (const alert of alerts) {
         if (!alert.enabled || !alert.keyword || !(Number(alert.targetPrice) > 0)) continue;
+        const key = alertKeywordKey(alert);
+        if (notifiedAlertKeys.has(key)) continue;
         const keyword = alert.keyword.toLowerCase();
+        const matches = [];
         for (const product of state.products) {
             const haystack = `${product.name || ''} ${product.sourceName || ''}`.toLowerCase();
             if (!haystack.includes(keyword)) continue;
             if (Number(product.price || 0) > Number(alert.targetPrice)) continue;
-            const key = `${alert.id}:${product.id}:${alert.targetPrice}`;
-            if (notifiedAlertKeys.has(key)) continue;
+            if (!alertMatchesStock(alert, product)) continue;
+            matches.push(product);
+        }
+        if (matches.length > 0) {
             notifiedAlertKeys.add(key);
-            notifyPriceAlert(alert, product);
+            notifyPriceAlert(alert, matches);
         }
     }
     persistNotifiedAlertKeys();

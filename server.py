@@ -5,6 +5,7 @@
 from datetime import datetime, timedelta
 from http.server import SimpleHTTPRequestHandler
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import base64
 import hmac
 import ipaddress
 import json
@@ -12,6 +13,7 @@ import os
 from pathlib import Path
 import secrets
 import shutil
+import subprocess
 import sys
 import threading
 import urllib.parse
@@ -157,6 +159,48 @@ def write_export_csv_file() -> Path:
     body = ("\ufeff" + db.export_url_csv_text()).encode("utf-8")
     export_path.write_bytes(body)
     return export_path
+
+
+def show_desktop_notification(title: str, message: str):
+    title = str(title or "价格提醒").strip()[:120]
+    message = str(message or "").strip()[:1000]
+    if not message:
+        return
+
+    def worker():
+        if sys.platform.startswith("win"):
+            try:
+                title_b64 = base64.b64encode(title.encode("utf-8")).decode("ascii")
+                message_b64 = base64.b64encode(message.encode("utf-8")).decode("ascii")
+                script = f"""
+$title = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{title_b64}'))
+$message = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{message_b64}'))
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+$notify = New-Object System.Windows.Forms.NotifyIcon
+$notify.Icon = [System.Drawing.SystemIcons]::Information
+$notify.BalloonTipIcon = [System.Windows.Forms.ToolTipIcon]::Info
+$notify.BalloonTipTitle = $title
+$notify.BalloonTipText = $message
+$notify.Visible = $true
+[System.Media.SystemSounds]::Exclamation.Play()
+$notify.ShowBalloonTip(8000)
+Start-Sleep -Seconds 9
+$notify.Dispose()
+"""
+                encoded = base64.b64encode(script.encode("utf-16le")).decode("ascii")
+                creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                subprocess.Popen(
+                    ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=creationflags,
+                )
+            except Exception:
+                pass
+
+    threading.Thread(target=worker, daemon=True).start()
 
 
 def is_local_request_host(value: str) -> bool:
@@ -442,6 +486,12 @@ class Handler(SimpleHTTPRequestHandler):
         if path == "/api/settings":
             settings = db.update_settings(payload.get("settings", payload))
             return self.send_json({"ok": True, "settings": settings, "data": response_data()})
+        if path == "/api/notify":
+            show_desktop_notification(
+                str(payload.get("title", "价格提醒")),
+                str(payload.get("message", payload.get("body", ""))),
+            )
+            return self.send_json({"ok": True})
         if path == "/api/logs/clear":
             if os.path.isdir(LOG_DIR):
                 for filename in os.listdir(LOG_DIR):

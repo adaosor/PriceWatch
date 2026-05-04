@@ -132,6 +132,7 @@ class DataManager:
                 "id": alert_id,
                 "keyword": keyword,
                 "targetPrice": target_price,
+                "stockStatus": self._normalize_alert_stock_status(alert.get("stockStatus", "any")),
                 "enabled": bool(alert.get("enabled", True)),
             })
 
@@ -140,6 +141,11 @@ class DataManager:
             "refreshConcurrency": concurrency,
             "priceAlerts": alerts,
         }
+
+    def _normalize_alert_stock_status(self, value) -> str:
+        status = str(value or "any").strip()
+        allowed = {"any", "available", "in_stock", "low_stock", "out_of_stock"}
+        return status if status in allowed else "any"
 
     def _settings_alert_id(self, keyword: str, target_price: float, index: int) -> str:
         raw = f"{keyword}|{target_price}|{index}"
