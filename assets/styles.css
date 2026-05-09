@@ -58,6 +58,12 @@ h1, h2, h3 { font-family: 'Space Grotesk', sans-serif; }
 .btn-danger:hover { background: rgba(239,68,68,0.14); }
 .btn-sm { padding: 4px 10px; font-size: 12px; }
 
+.price-toggle { display: inline-flex; align-items: center; gap: 8px; padding: 4px 8px; border: 1px solid #d1d5db; border-radius: 10px; background: #ffffff; }
+.price-toggle-btn { border: 0; background: transparent; color: #4b5563; font: inherit; font-size: 12px; font-weight: 600; line-height: 1; padding: 4px 8px; border-radius: 6px; cursor: pointer; transition: all 0.2s; }
+.price-toggle-btn:hover { color: #111827; background: #f3f4f6; }
+.price-toggle-btn.active { color: #2563eb; background: rgba(37,99,235,0.10); }
+.price-toggle-separator { color: #9ca3af; font-size: 12px; user-select: none; }
+
 .input { background: #ffffff; border: 1px solid #d1d5db; border-radius: 8px; padding: 8px 12px; color: #111827; font-size: 13px; font-family: 'DM Sans', sans-serif; transition: border-color 0.2s; outline: none; width: 100%; }
 .input:focus { border-color: #2563eb; box-shadow: 0 0 0 2px rgba(37,99,235,0.12); }
 .input::placeholder { color: #9ca3af; }

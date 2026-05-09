@@ -77,6 +77,11 @@
                         <span id="product-count" class="badge badge-success text-xs"></span>
                     </div>
                     <div class="flex items-center gap-2">
+                        <div id="price-display-toggle" class="price-toggle" role="tablist" aria-label="价格显示模式">
+                            <button type="button" class="price-toggle-btn active" data-mode="price" onclick="setPriceDisplayMode('price')">标价</button>
+                            <span class="price-toggle-separator">|</span>
+                            <button type="button" class="price-toggle-btn" data-mode="unitPrice" onclick="setPriceDisplayMode('unitPrice')">单价</button>
+                        </div>
                         <button class="btn btn-primary btn-sm w-[92px] justify-center" onclick="refreshAll()">
                             <i class="fa-solid fa-arrows-rotate text-[10px]"></i>批量刷新
                         </button>

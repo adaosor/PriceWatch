@@ -8,6 +8,7 @@ let state = {
     sourceFilter: 'all',
     selectedSourceId: null,
     productPage: 1,
+    priceDisplayMode: 'price',
     sortField: '',
     sortOrder: ''
 };
@@ -28,12 +29,18 @@ function formatPrice(p) { return '¥'+Number(p || 0).toLocaleString('zh-CN',{min
 function getProductUnitCount(name) {
     const match = String(name || '').match(/(\d+(?:\.\d+)?)\s*个/);
     const count = match ? Number(match[1]) : 0;
-    return count > 0 ? count : 0;
+    return count > 0 ? count : 1;
 }
 function getUnitPrice(product) {
     const price = Number(product?.price || 0);
     const count = getProductUnitCount(product?.name);
     return count > 0 ? price / count : price;
+}
+function getDisplayedPrice(product) {
+    return state.priceDisplayMode === 'unitPrice' ? getUnitPrice(product) : Number(product?.price || 0);
+}
+function currentPriceLabel() {
+    return state.priceDisplayMode === 'unitPrice' ? '单价' : '标价';
 }
 function escapeHtml(s) { const d=document.createElement('div'); d.textContent=s ?? ''; return d.innerHTML; }
 function isValidUrl(s) { try { new URL(s); return true; } catch { return false; } }
@@ -429,26 +436,32 @@ function getFilteredProducts() {
         if (f.keyword && !p.name.toLowerCase().includes(f.keyword) && !p.sourceName.toLowerCase().includes(f.keyword)) return false;
         return true;
     });
-    if (state.sortField === 'price' && state.sortOrder === 'asc') result.sort((a,b)=>Number(a.price || 0)-Number(b.price || 0));
-    if (state.sortField === 'price' && state.sortOrder === 'desc') result.sort((a,b)=>Number(b.price || 0)-Number(a.price || 0));
-    if (state.sortField === 'unitPrice' && state.sortOrder === 'asc') result.sort((a,b)=>getUnitPrice(a)-getUnitPrice(b));
-    if (state.sortField === 'unitPrice' && state.sortOrder === 'desc') result.sort((a,b)=>getUnitPrice(b)-getUnitPrice(a));
+    if (state.sortField === 'displayPrice' && state.sortOrder === 'asc') result.sort((a,b)=>getDisplayedPrice(a)-getDisplayedPrice(b));
+    if (state.sortField === 'displayPrice' && state.sortOrder === 'desc') result.sort((a,b)=>getDisplayedPrice(b)-getDisplayedPrice(a));
     return result;
+}
+
+function renderPriceDisplayToggle() {
+    const root = document.getElementById('price-display-toggle');
+    if (!root) return;
+    const priceButton = root.querySelector('[data-mode="price"]');
+    const unitPriceButton = root.querySelector('[data-mode="unitPrice"]');
+    if (priceButton) priceButton.classList.toggle('active', state.priceDisplayMode === 'price');
+    if (unitPriceButton) unitPriceButton.classList.toggle('active', state.priceDisplayMode === 'unitPrice');
 }
 
 function renderProductTable() {
     const wrap = document.getElementById('product-table-wrap');
     const filtered = getFilteredProducts();
+    const showUnitMeta = state.priceDisplayMode === 'unitPrice';
+    renderPriceDisplayToggle();
     document.getElementById('product-count').textContent = filtered.length + ' 件';
     const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
     if (state.productPage > totalPages) state.productPage = totalPages;
     const start = (state.productPage - 1) * PAGE_SIZE;
     const pageItems = filtered.slice(start, start + PAGE_SIZE);
     if (pageItems.length === 0) { wrap.innerHTML = '<div class="empty-state"><i class="fa-solid fa-box-open"></i><p>暂无匹配商品</p></div>'; renderPagination(0,1); return; }
-    const priceSortClass = state.sortField === 'price' && state.sortOrder
-        ? 'active' + (state.sortOrder === 'desc' ? ' desc' : '')
-        : '';
-    const unitPriceSortClass = state.sortField === 'unitPrice' && state.sortOrder
+    const priceSortClass = state.sortField === 'displayPrice' && state.sortOrder
         ? 'active' + (state.sortOrder === 'desc' ? ' desc' : '')
         : '';
     wrap.innerHTML = `
@@ -456,8 +469,8 @@ function renderProductTable() {
             <thead class="sticky top-0 bg-bg z-10">
                 <tr class="text-left text-txtSec border-b border-border">
                     <th class="py-3 pr-4 font-medium">商品名称</th>
-                    <th class="py-3 pr-4 font-medium sort-th ${priceSortClass}" onclick="toggleProductSort('price')" title="点击切换标价排序">标价 <i class="fa-solid fa-arrow-up sort-icon"></i></th>
-                    <th class="py-3 pr-4 font-medium sort-th ${unitPriceSortClass}" onclick="toggleProductSort('unitPrice')" title="点击切换单价排序">单价 <i class="fa-solid fa-arrow-up sort-icon"></i></th>
+                    <th class="py-3 pr-4 font-medium sort-th ${priceSortClass}" onclick="toggleProductSort('displayPrice')" title="点击切换价格排序">${currentPriceLabel()} <i class="fa-solid fa-arrow-up sort-icon"></i></th>
+                    ${showUnitMeta ? '<th class="py-3 pr-4 font-medium">个数</th>' : ''}
                     <th class="py-3 pr-4 font-medium">库存</th>
                     <th class="py-3 pr-4 font-medium">来源</th>
                     <th class="py-3 pr-4 font-medium">更新时间</th>
@@ -468,8 +481,8 @@ function renderProductTable() {
                 ${pageItems.map(p => `
                     <tr class="tbl-row border-b border-border/60">
                         <td class="py-3 pr-4"><div class="truncate max-w-[340px]" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</div></td>
-                        <td class="py-3 pr-4 font-medium text-accent whitespace-nowrap">${formatPrice(p.price)}</td>
-                        <td class="py-3 pr-4 font-medium text-accent whitespace-nowrap">${formatPrice(getUnitPrice(p))}</td>
+                        <td class="py-3 pr-4 font-medium text-accent whitespace-nowrap">${formatPrice(getDisplayedPrice(p))}</td>
+                        ${showUnitMeta ? `<td class="py-3 pr-4 font-medium text-txt whitespace-nowrap">${getProductUnitCount(p.name)}</td>` : ''}
                         <td class="py-3 pr-4"><span class="badge badge-${p.stockStatus==='in_stock'?'instock':p.stockStatus==='out_of_stock'?'outstock':'lowstock'}">${stockLabel(p.stockStatus)}</span></td>
                         <td class="py-3 pr-4"><div class="truncate max-w-[160px] text-txtSec" title="${escapeHtml(p.sourceName)}">${escapeHtml(p.sourceName)}</div></td>
                         <td class="py-3 pr-4 text-txtDim text-xs whitespace-nowrap">${escapeHtml(normalizeTime(p.updateTime))}</td>
@@ -494,6 +507,13 @@ function toggleProductSort(field) {
     } else {
         state.sortOrder = 'asc';
     }
+    state.productPage = 1;
+    renderProductTable();
+}
+
+function setPriceDisplayMode(mode) {
+    if (!['price', 'unitPrice'].includes(mode) || state.priceDisplayMode === mode) return;
+    state.priceDisplayMode = mode;
     state.productPage = 1;
     renderProductTable();
 }

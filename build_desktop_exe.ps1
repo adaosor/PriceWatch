@@ -5,9 +5,7 @@ $projectRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $projectRoot
 
 function Fail-Build([string]$message) {
-  Write-Host ""
-  Write-Host $message -ForegroundColor Red
-  exit 1
+  throw $message
 }
 
 function Ensure-Command([string]$commandName) {
@@ -23,59 +21,78 @@ if (-not (Test-Path $entryFile)) {
   Fail-Build "Missing entry file: $entryFile"
 }
 
-$backupRoot = Join-Path $projectRoot ".build-backup"
-$monitorDataPath = Join-Path $projectRoot "monitor_data.json"
-$logsPath = Join-Path $projectRoot "logs"
-$monitorDataBackupPath = Join-Path $backupRoot "monitor_data.json"
-$logsBackupPath = Join-Path $backupRoot "logs"
+$distPath = Join-Path $projectRoot "dist"
+$distMonitorDataPath = Join-Path $distPath "monitor_data.json"
+$distLogsPath = Join-Path $distPath "logs"
+$stagingRoot = Join-Path $projectRoot ".build-staging"
+$stagingProjectRoot = Join-Path $stagingRoot "project"
+$stagingIndexPath = Join-Path $stagingProjectRoot "index.html"
+$stagingSettingsPath = Join-Path $stagingProjectRoot "settings.html"
+$stagingAssetsPath = Join-Path $stagingProjectRoot "assets"
+$stagingMonitorDataPath = Join-Path $stagingProjectRoot "monitor_data.json"
+$stagingEntryFile = Join-Path $stagingProjectRoot "desktop_app.py"
 
-function Backup-BuildData() {
-  if (Test-Path $backupRoot) {
-    Remove-Item -LiteralPath $backupRoot -Recurse -Force
+function Reset-Directory([string]$path) {
+  if (Test-Path $path) {
+    Remove-Item -LiteralPath $path -Recurse -Force
   }
-  New-Item -ItemType Directory -Path $backupRoot | Out-Null
+  New-Item -ItemType Directory -Path $path | Out-Null
+}
+
+function Copy-RequiredFilesToStaging() {
+  $pathsToCopy = @(
+    "desktop_app.py",
+    "server.py",
+    "models.py",
+    "data_manager.py",
+    "scraper.py",
+    "index.html",
+    "settings.html",
+    "requirements.txt",
+    "monitor_data.json",
+    "assets"
+  )
+
+  foreach ($relativePath in $pathsToCopy) {
+    $sourcePath = Join-Path $projectRoot $relativePath
+    if (-not (Test-Path $sourcePath)) {
+      Fail-Build "Missing required build asset: $sourcePath"
+    }
+    $destinationPath = Join-Path $stagingProjectRoot $relativePath
+    $destinationDir = Split-Path -Parent $destinationPath
+    if ($destinationDir -and -not (Test-Path $destinationDir)) {
+      New-Item -ItemType Directory -Path $destinationDir -Force | Out-Null
+    }
+    Copy-Item -LiteralPath $sourcePath -Destination $destinationPath -Recurse -Force
+  }
+}
+
+function Sync-RuntimeDataToDist() {
+  if (-not (Test-Path $distPath)) {
+    New-Item -ItemType Directory -Path $distPath | Out-Null
+  }
+
+  $monitorDataPath = Join-Path $projectRoot "monitor_data.json"
+  $logsPath = Join-Path $projectRoot "logs"
 
   if (Test-Path $monitorDataPath) {
-    Copy-Item -LiteralPath $monitorDataPath -Destination $monitorDataBackupPath -Force
+    Copy-Item -LiteralPath $monitorDataPath -Destination $distMonitorDataPath -Force
+  }
+
+  if (Test-Path $distLogsPath) {
+    Remove-Item -LiteralPath $distLogsPath -Recurse -Force
   }
 
   if (Test-Path $logsPath) {
-    Copy-Item -LiteralPath $logsPath -Destination $logsBackupPath -Recurse -Force
+    Copy-Item -LiteralPath $logsPath -Destination $distLogsPath -Recurse -Force
+  }
+  else {
+    New-Item -ItemType Directory -Path $distLogsPath | Out-Null
   }
 }
 
-function Restore-BuildData() {
-  if (Test-Path $monitorDataBackupPath) {
-    Copy-Item -LiteralPath $monitorDataBackupPath -Destination $monitorDataPath -Force
-  }
-
-  if (Test-Path $logsBackupPath) {
-    if (Test-Path $logsPath) {
-      Remove-Item -LiteralPath $logsPath -Recurse -Force
-    }
-    Copy-Item -LiteralPath $logsBackupPath -Destination $logsPath -Recurse -Force
-  }
-
-  if (Test-Path $backupRoot) {
-    Remove-Item -LiteralPath $backupRoot -Recurse -Force
-  }
-}
-
-$requiredPaths = @(
-  "index.html",
-  "settings.html",
-  "assets",
-  "monitor_data.json"
-)
-
-foreach ($path in $requiredPaths) {
-  $fullPath = Join-Path $projectRoot $path
-  if (-not (Test-Path $fullPath)) {
-    Fail-Build "Missing required build asset: $fullPath"
-  }
-}
-
-Backup-BuildData
+$buildFailed = $false
+$buildError = ""
 
 try {
   Write-Host "Ensuring packaging dependencies..." -ForegroundColor Cyan
@@ -89,6 +106,11 @@ try {
     Fail-Build "Failed to install build dependencies."
   }
 
+  Write-Host "Preparing isolated build staging..." -ForegroundColor Cyan
+  Reset-Directory $stagingRoot
+  New-Item -ItemType Directory -Path $stagingProjectRoot -Force | Out-Null
+  Copy-RequiredFilesToStaging
+
   Write-Host "Cleaning previous build output..." -ForegroundColor Cyan
   foreach ($path in @("build", "dist")) {
     $fullPath = Join-Path $projectRoot $path
@@ -98,31 +120,55 @@ try {
   }
 
   Write-Host "Building PriceWatch.exe..." -ForegroundColor Cyan
-  python -m PyInstaller `
-    --name PriceWatch `
-    --onefile `
-    --windowed `
-    --clean `
-    --add-data "index.html;." `
-    --add-data "settings.html;." `
-    --add-data "assets;assets" `
-    --add-data "monitor_data.json;." `
-    --hidden-import "webview.platforms.edgechromium" `
-    desktop_app.py
+  Push-Location $stagingProjectRoot
+  try {
+    python -m PyInstaller `
+      --name PriceWatch `
+      --onefile `
+      --windowed `
+      --clean `
+      --distpath "$distPath" `
+      --workpath (Join-Path $stagingRoot "build") `
+      --specpath $stagingRoot `
+      --add-data "${stagingIndexPath};." `
+      --add-data "${stagingSettingsPath};." `
+      --add-data "${stagingAssetsPath};assets" `
+      --add-data "${stagingMonitorDataPath};." `
+      --hidden-import "webview.platforms.edgechromium" `
+      "$stagingEntryFile"
+  }
+  finally {
+    Pop-Location
+  }
 
   if ($LASTEXITCODE -ne 0) {
     Fail-Build "PyInstaller build failed."
   }
 
-  $exePath = Join-Path $projectRoot "dist\\PriceWatch.exe"
+  $exePath = Join-Path $distPath "PriceWatch.exe"
   if (-not (Test-Path $exePath)) {
     Fail-Build "Build finished without generating: $exePath"
   }
 
+  Sync-RuntimeDataToDist
+
   Write-Host ""
   Write-Host "Build finished: $exePath" -ForegroundColor Green
+  Write-Host "Copied runtime data to: $distPath" -ForegroundColor Green
   Write-Host "Run it directly to open the desktop window."
 }
+catch {
+  $buildFailed = $true
+  $buildError = $_.Exception.Message
+}
 finally {
-  Restore-BuildData
+  if (Test-Path $stagingRoot) {
+    Remove-Item -LiteralPath $stagingRoot -Recurse -Force
+  }
+}
+
+if ($buildFailed) {
+  Write-Host ""
+  Write-Host $buildError -ForegroundColor Red
+  exit 1
 }
