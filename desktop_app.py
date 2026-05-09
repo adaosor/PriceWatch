@@ -2,9 +2,8 @@
 # -*- coding: utf-8 -*-
 """Desktop window wrapper for the local web frontend."""
 
-import contextlib
-import socket
 import threading
+import socket
 from http.server import ThreadingHTTPServer
 
 import webview
@@ -13,22 +12,28 @@ from models import APP_TITLE
 from server import HOST, Handler, cleanup_old_logs
 
 
-def find_available_port(start: int = 8000, end: int = 8099) -> int:
+class ExclusiveThreadingHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = False
+
+    def server_bind(self):
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
+def create_server(start: int = 8000, end: int = 8099) -> tuple[ThreadingHTTPServer, int]:
     for port in range(start, end + 1):
-        with contextlib.closing(socket.socket(socket.AF_INET, socket.SOCK_STREAM)) as sock:
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            try:
-                sock.bind((HOST, port))
-            except OSError:
-                continue
-            return port
+        try:
+            server = ExclusiveThreadingHTTPServer((HOST, port), Handler)
+        except OSError:
+            continue
+        return server, port
     raise RuntimeError("未找到可用端口，请关闭占用 8000-8099 的程序后重试")
 
 
 def main():
     cleanup_old_logs()
-    port = find_available_port()
-    server = ThreadingHTTPServer((HOST, port), Handler)
+    server, port = create_server()
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
 

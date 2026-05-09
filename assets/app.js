@@ -19,7 +19,8 @@ let storageWarningShown = false;
 let autoRefreshTimer = null;
 let settingsFingerprint = '';
 let activeRefreshSilent = false;
-const notifiedAlertKeys = new Set(JSON.parse(localStorage.getItem('price-alert-notified') || '[]'));
+const activeAlertKeys = new Set(JSON.parse(localStorage.getItem('price-alert-active') || '[]'));
+localStorage.removeItem('price-alert-notified');
 
 function uid() { return Date.now().toString(36) + Math.random().toString(36).substr(2, 9); }
 function formatPrice(p) { return '¥'+Number(p || 0).toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2}); }
@@ -97,7 +98,7 @@ function alertStockLabel(status='any') {
     }[normalizeAlertStockStatus(status)] || '任意';
 }
 
-function applyData(data) {
+function applyData(data, options={}) {
     const previousSettings = JSON.stringify(state.settings);
     state.sources = data.sources || [];
     state.products = data.products || [];
@@ -108,7 +109,9 @@ function applyData(data) {
         settingsFingerprint = nextSettings;
         configureAutoRefresh();
     }
-    checkPriceAlerts();
+    if (options.checkAlerts !== false) {
+        checkPriceAlerts({ force: options.forceAlerts === true });
+    }
 }
 
 async function loadData() {
@@ -601,9 +604,9 @@ function maybeRequestNotificationPermission() {
     }
 }
 
-function persistNotifiedAlertKeys() {
-    const values = [...notifiedAlertKeys].slice(-500);
-    localStorage.setItem('price-alert-notified', JSON.stringify(values));
+function persistActiveAlertKeys() {
+    const values = [...activeAlertKeys].slice(-500);
+    localStorage.setItem('price-alert-active', JSON.stringify(values));
 }
 
 function alertKeywordKey(alert) {
@@ -636,13 +639,19 @@ function alertMatchesStock(alert, product) {
     return product.stockStatus === status;
 }
 
-function checkPriceAlerts() {
+function checkPriceAlerts(options={}) {
+    const force = options.force === true;
     const alerts = state.settings?.priceAlerts || [];
-    if (!alerts.length || !state.products.length) return;
+    if (!alerts.length || !state.products.length) {
+        activeAlertKeys.clear();
+        persistActiveAlertKeys();
+        return;
+    }
+    const currentlyMatchedKeys = new Set();
+    const notifiedThisCheck = new Set();
     for (const alert of alerts) {
         if (!alert.enabled || !alert.keyword || !(Number(alert.targetPrice) > 0)) continue;
         const key = alertKeywordKey(alert);
-        if (notifiedAlertKeys.has(key)) continue;
         const keyword = alert.keyword.toLowerCase();
         const matches = [];
         for (const product of state.products) {
@@ -653,18 +662,25 @@ function checkPriceAlerts() {
             matches.push(product);
         }
         if (matches.length > 0) {
-            notifiedAlertKeys.add(key);
-            notifyPriceAlert(alert, matches);
+            currentlyMatchedKeys.add(key);
+            if (!notifiedThisCheck.has(key) && (force || !activeAlertKeys.has(key))) {
+                activeAlertKeys.add(key);
+                notifiedThisCheck.add(key);
+                notifyPriceAlert(alert, matches);
+            }
         }
     }
-    persistNotifiedAlertKeys();
+    for (const key of [...activeAlertKeys]) {
+        if (!currentlyMatchedKeys.has(key)) activeAlertKeys.delete(key);
+    }
+    persistActiveAlertKeys();
 }
 
 async function refreshSource(id) {
     const source = state.sources.find(s => s.id === id);
     if (!source || source.status === 'refreshing') return;
     source.status = 'refreshing'; source.failReason = ''; render();
-    try { const res = await api('/api/refresh', {method:'POST', body:{id}}); applyData(res.data); render(); toast(res.ok ? `「${source.name}」刷新成功` : `「${source.name}」刷新失败`, res.ok ? 'success' : 'error'); }
+    try { const res = await api('/api/refresh', {method:'POST', body:{id}}); applyData(res.data, {forceAlerts:true}); render(); toast(res.ok ? `「${source.name}」刷新成功` : `「${source.name}」刷新失败`, res.ok ? 'success' : 'error'); }
     catch(e) { toast(e.message,'error'); await init(); }
 }
 
@@ -683,9 +699,10 @@ async function pollRefreshTask(taskId) {
     clearRefreshPoll();
     try {
         const res = await api(`/api/refresh_task?id=${encodeURIComponent(taskId)}`);
-        applyData(res.data);
-        render();
         const task = res.task;
+        const running = task && task.status === 'running';
+        applyData(res.data, {checkAlerts: !running, forceAlerts: !running && !activeRefreshSilent});
+        render();
         if (task && task.status === 'running') {
             activeRefreshTaskId = task.id;
             refreshPollTimer = setTimeout(() => pollRefreshTask(task.id), 1200);
@@ -710,9 +727,11 @@ async function refreshAll(silent=false) {
         activeRefreshSilent = silent;
         if (!silent) toast('批量刷新已在后台开始','info');
         const res = await api('/api/refresh_all', {method:'POST', body:{}});
-        applyData(res.data);
-        render();
         const task = res.task;
+        const running = task && task.status === 'running';
+        const hasRefreshWork = task && Number(task.total || 0) > 0;
+        applyData(res.data, {checkAlerts: hasRefreshWork && !running, forceAlerts: hasRefreshWork && !running && !silent});
+        render();
         if (!task || task.total === 0) {
             activeRefreshSilent = false;
             if (!silent) toast('没有可刷新的来源','info');
