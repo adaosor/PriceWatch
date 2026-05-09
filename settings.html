@@ -87,6 +87,8 @@
                                 <p class="text-sm text-txtDim mt-1">商品名或来源名命中关键字，且价格与库存满足条件时触发。</p>
                             </div>
                             <div class="flex items-center gap-2 flex-wrap">
+                                <button class="btn btn-ghost" type="button" onclick="requestNotificationPermission()"><i class="fa-regular fa-bell"></i>授权通知</button>
+                                <button class="btn btn-ghost" type="button" onclick="sendTestNotification()"><i class="fa-solid fa-vial-circle-check"></i>测试通知</button>
                                 <button class="btn btn-primary" type="button" onclick="addAlertRuleRow()"><i class="fa-solid fa-plus"></i>新增规则</button>
                             </div>
                         </div>
@@ -119,12 +121,16 @@
                     <div class="rounded-2xl border border-border bg-surface shadow-sm overflow-hidden">
                         <div class="px-6 py-5 border-b border-border">
                             <h2 class="text-xl font-bold text-txt">状态</h2>
-                            <p class="text-sm text-txtDim mt-1">当前配置摘要。</p>
+                            <p class="text-sm text-txtDim mt-1">当前配置摘要与通知能力。</p>
                         </div>
                         <div class="p-6 space-y-4">
                             <div class="rounded-xl bg-surfaceAlt border border-border p-4">
                                 <p class="text-xs uppercase tracking-[0.16em] text-txtDim mb-2">未保存更改</p>
-                                <p id="dirty-indicator" class="text-sm text-txtSec">无</p>
+                                <p id="dirty-indicator" class="text-sm text-txtSec">否</p>
+                            </div>
+                            <div class="rounded-xl bg-surfaceAlt border border-border p-4">
+                                <p class="text-xs uppercase tracking-[0.16em] text-txtDim mb-2">通知权限</p>
+                                <p id="permission-indicator" class="text-sm text-txtSec">检测中</p>
                             </div>
                             <div class="rounded-xl bg-surfaceAlt border border-border p-4">
                                 <p class="text-xs uppercase tracking-[0.16em] text-txtDim mb-2">已启用提醒</p>

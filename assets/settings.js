@@ -11,7 +11,12 @@ function escapeHtml(value) {
 
 function toast(message, type = 'info') {
     const container = document.getElementById('toast-container');
-    const icons = { success: 'fa-circle-check', error: 'fa-circle-xmark', warning: 'fa-triangle-exclamation', info: 'fa-circle-info' };
+    const icons = {
+        success: 'fa-circle-check',
+        error: 'fa-circle-xmark',
+        warning: 'fa-triangle-exclamation',
+        info: 'fa-circle-info'
+    };
     const el = document.createElement('div');
     el.className = `toast-item ${type}`;
     el.innerHTML = `<i class="fa-solid ${icons[type] || icons.info}"></i><span>${escapeHtml(message)}</span>`;
@@ -90,7 +95,7 @@ function alertRuleRow(alert = {}) {
                 </div>
                 <div>
                     <label class="block text-xs uppercase tracking-[0.14em] text-txtDim mb-2 md:hidden">目标价格</label>
-                    <input class="input alert-price" type="number" min="0" step="0.01" placeholder="目标价" value="${escapeHtml(targetPrice)}">
+                    <input class="input alert-price" type="number" min="0" step="0.01" placeholder="目标价格" value="${escapeHtml(targetPrice)}">
                 </div>
                 <div>
                     <label class="block text-xs uppercase tracking-[0.14em] text-txtDim mb-2 md:hidden">库存条件</label>
@@ -114,11 +119,25 @@ function updateAlertEmptyState() {
     empty.classList.toggle('hidden', hasRows);
 }
 
-function bindDirtyTracking() {
-    document.querySelectorAll('input, select, textarea').forEach(element => {
+function bindDirtyTracking(scope = document) {
+    scope.querySelectorAll('input, select, textarea').forEach(element => {
+        if (element.dataset.settingsBound === '1') return;
+        element.dataset.settingsBound = '1';
         element.addEventListener('input', updateStatusSummary);
         element.addEventListener('change', updateStatusSummary);
     });
+}
+
+function permissionText() {
+    if (!('Notification' in window)) return '当前环境不支持浏览器通知';
+    if (Notification.permission === 'granted') return '已授权浏览器通知';
+    if (Notification.permission === 'denied') return '通知权限已被拒绝';
+    return '尚未授予通知权限';
+}
+
+function updatePermissionStatus() {
+    const indicator = document.getElementById('permission-indicator');
+    if (indicator) indicator.textContent = permissionText();
 }
 
 function renderSettingsForm(settings) {
@@ -126,8 +145,9 @@ function renderSettingsForm(settings) {
     document.getElementById('settings-refresh-concurrency').value = String(settings.refreshConcurrency);
     const list = document.getElementById('settings-alert-list');
     list.innerHTML = settings.priceAlerts.length ? settings.priceAlerts.map(alertRuleRow).join('') : '';
-    bindDirtyTracking();
+    bindDirtyTracking(document);
     updateAlertEmptyState();
+    updatePermissionStatus();
     updateStatusSummary();
 }
 
@@ -153,7 +173,8 @@ function readSettingsForm() {
 function addAlertRuleRow() {
     const list = document.getElementById('settings-alert-list');
     list.insertAdjacentHTML('beforeend', alertRuleRow({ enabled: true }));
-    bindDirtyTracking();
+    const row = list.lastElementChild;
+    if (row) bindDirtyTracking(row);
     updateAlertEmptyState();
     updateStatusSummary();
 }
@@ -175,11 +196,55 @@ function updateStatusSummary() {
     const autoRefreshText = current.autoRefreshMinutes > 0 ? `${current.autoRefreshMinutes} 分钟一次` : '已关闭自动刷新';
     const concurrencyText = `${current.refreshConcurrency} 并发`;
 
-    document.getElementById('dirty-indicator').textContent = dirty ? '有未保存修改' : '无';
+    document.getElementById('dirty-indicator').textContent = dirty ? '有未保存修改' : '否';
     document.getElementById('enabled-alert-count').textContent = `${enabledCount} 条`;
     document.getElementById('refresh-summary').textContent = `${autoRefreshText}，${concurrencyText}`;
     document.title = dirty ? 'PriceWatch Settings *' : 'PriceWatch Settings';
     window.onbeforeunload = dirty ? () => '设置尚未保存，确定要离开吗？' : null;
+}
+
+async function requestNotificationPermission() {
+    if (!('Notification' in window)) {
+        updatePermissionStatus();
+        toast('当前环境不支持浏览器通知', 'warning');
+        return;
+    }
+    try {
+        const permission = await Notification.requestPermission();
+        updatePermissionStatus();
+        if (permission === 'granted') toast('通知权限已开启', 'success');
+        else if (permission === 'denied') toast('通知权限被拒绝', 'warning');
+        else toast('通知权限保持未授权状态', 'info');
+    } catch (error) {
+        updatePermissionStatus();
+        toast(error.message || '通知授权失败', 'error');
+    }
+}
+
+async function sendTestNotification() {
+    try {
+        await api('/api/notify', {
+            method: 'POST',
+            body: {
+                title: 'PriceWatch 测试通知',
+                message: '桌面通知通道正常，可用于价格提醒。'
+            }
+        });
+        if ('Notification' in window) {
+            if (Notification.permission === 'granted') {
+                new Notification('PriceWatch 测试通知', { body: '浏览器通知通道正常。' });
+            } else if (Notification.permission === 'default') {
+                await requestNotificationPermission();
+                if (Notification.permission === 'granted') {
+                    new Notification('PriceWatch 测试通知', { body: '浏览器通知通道正常。' });
+                }
+            }
+        }
+        updatePermissionStatus();
+        toast('测试通知已发送', 'success');
+    } catch (error) {
+        toast(error.message, 'error');
+    }
 }
 
 async function saveSettingsPage() {
@@ -212,6 +277,7 @@ async function init() {
         const response = await api('/api/settings');
         savedSettings = normalizeSettings(response.settings || defaultSettings);
         renderSettingsForm(savedSettings);
+        updatePermissionStatus();
         updateStatusSummary();
     } catch (error) {
         toast(error.message, 'error');

@@ -5,7 +5,7 @@ a = Analysis(
     ['desktop_app.py'],
     pathex=[],
     binaries=[],
-    datas=[('index.html', '.'), ('assets', 'assets'), ('monitor_data.json', '.')],
+    datas=[('index.html', '.'), ('settings.html', '.'), ('assets', 'assets'), ('monitor_data.json', '.')],
     hiddenimports=['webview.platforms.edgechromium'],
     hookspath=[],
     hooksconfig={},

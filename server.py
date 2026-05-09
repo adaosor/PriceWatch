@@ -379,12 +379,12 @@ class Handler(SimpleHTTPRequestHandler):
         if not token or not hmac.compare_digest(token, API_TOKEN):
             raise RequestRejected("未授权请求", 401)
 
-    def send_index(self):
-        path = ROOT / "index.html"
+    def send_html(self, filename: str):
+        path = ROOT / filename
         try:
             text = path.read_text(encoding="utf-8")
         except OSError:
-            return self.send_error(404, "index.html not found")
+            return self.send_error(404, f"{filename} not found")
         body = text.replace("__APP_TOKEN__", API_TOKEN).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -401,7 +401,9 @@ class Handler(SimpleHTTPRequestHandler):
             except RequestRejected as ex:
                 return self.send_json({"ok": False, "error": ex.message}, ex.status)
         if path in {"/", "/index.html"}:
-            return self.send_index()
+            return self.send_html("index.html")
+        if path == "/settings.html":
+            return self.send_html("settings.html")
         if path == "/api/data":
             return self.send_json(response_data())
         if path == "/api/logs":

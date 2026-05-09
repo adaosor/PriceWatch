@@ -8,7 +8,8 @@ let state = {
     sourceFilter: 'all',
     selectedSourceId: null,
     productPage: 1,
-    priceSort: ''
+    sortField: '',
+    sortOrder: ''
 };
 let importSelectedFile = null;
 let sourceFilterHoldTimer = null;
@@ -24,6 +25,16 @@ localStorage.removeItem('price-alert-notified');
 
 function uid() { return Date.now().toString(36) + Math.random().toString(36).substr(2, 9); }
 function formatPrice(p) { return '¥'+Number(p || 0).toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2}); }
+function getProductUnitCount(name) {
+    const match = String(name || '').match(/(\d+(?:\.\d+)?)\s*个/);
+    const count = match ? Number(match[1]) : 0;
+    return count > 0 ? count : 0;
+}
+function getUnitPrice(product) {
+    const price = Number(product?.price || 0);
+    const count = getProductUnitCount(product?.name);
+    return count > 0 ? price / count : price;
+}
 function escapeHtml(s) { const d=document.createElement('div'); d.textContent=s ?? ''; return d.innerHTML; }
 function isValidUrl(s) { try { new URL(s); return true; } catch { return false; } }
 function statusLabel(s) { return {success:'成功',failed:'失败',refreshing:'刷新中',empty:'无商品',pending:'待刷新',idle:'待刷新'}[s]||s; }
@@ -65,6 +76,10 @@ async function api(path, options={}) {
 function authPath(path) {
     const joiner = path.includes('?') ? '&' : '?';
     return `${path}${joiner}token=${encodeURIComponent(APP_TOKEN)}`;
+}
+
+function openSettingsPage() {
+    window.location.href = authPath('/settings.html');
 }
 
 function normalizeSettings(settings={}) {
@@ -414,8 +429,10 @@ function getFilteredProducts() {
         if (f.keyword && !p.name.toLowerCase().includes(f.keyword) && !p.sourceName.toLowerCase().includes(f.keyword)) return false;
         return true;
     });
-    if (state.priceSort === 'asc') result.sort((a,b)=>a.price-b.price);
-    if (state.priceSort === 'desc') result.sort((a,b)=>b.price-a.price);
+    if (state.sortField === 'price' && state.sortOrder === 'asc') result.sort((a,b)=>Number(a.price || 0)-Number(b.price || 0));
+    if (state.sortField === 'price' && state.sortOrder === 'desc') result.sort((a,b)=>Number(b.price || 0)-Number(a.price || 0));
+    if (state.sortField === 'unitPrice' && state.sortOrder === 'asc') result.sort((a,b)=>getUnitPrice(a)-getUnitPrice(b));
+    if (state.sortField === 'unitPrice' && state.sortOrder === 'desc') result.sort((a,b)=>getUnitPrice(b)-getUnitPrice(a));
     return result;
 }
 
@@ -428,13 +445,19 @@ function renderProductTable() {
     const start = (state.productPage - 1) * PAGE_SIZE;
     const pageItems = filtered.slice(start, start + PAGE_SIZE);
     if (pageItems.length === 0) { wrap.innerHTML = '<div class="empty-state"><i class="fa-solid fa-box-open"></i><p>暂无匹配商品</p></div>'; renderPagination(0,1); return; }
-    const sortClass = state.priceSort ? 'active' + (state.priceSort === 'desc' ? ' desc' : '') : '';
+    const priceSortClass = state.sortField === 'price' && state.sortOrder
+        ? 'active' + (state.sortOrder === 'desc' ? ' desc' : '')
+        : '';
+    const unitPriceSortClass = state.sortField === 'unitPrice' && state.sortOrder
+        ? 'active' + (state.sortOrder === 'desc' ? ' desc' : '')
+        : '';
     wrap.innerHTML = `
         <table class="w-full text-sm">
             <thead class="sticky top-0 bg-bg z-10">
                 <tr class="text-left text-txtSec border-b border-border">
                     <th class="py-3 pr-4 font-medium">商品名称</th>
-                    <th class="py-3 pr-4 font-medium sort-th ${sortClass}" onclick="togglePriceSort()" title="点击切换价格排序">价格 <i class="fa-solid fa-arrow-up sort-icon"></i></th>
+                    <th class="py-3 pr-4 font-medium sort-th ${priceSortClass}" onclick="toggleProductSort('price')" title="点击切换标价排序">标价 <i class="fa-solid fa-arrow-up sort-icon"></i></th>
+                    <th class="py-3 pr-4 font-medium sort-th ${unitPriceSortClass}" onclick="toggleProductSort('unitPrice')" title="点击切换单价排序">单价 <i class="fa-solid fa-arrow-up sort-icon"></i></th>
                     <th class="py-3 pr-4 font-medium">库存</th>
                     <th class="py-3 pr-4 font-medium">来源</th>
                     <th class="py-3 pr-4 font-medium">更新时间</th>
@@ -446,6 +469,7 @@ function renderProductTable() {
                     <tr class="tbl-row border-b border-border/60">
                         <td class="py-3 pr-4"><div class="truncate max-w-[340px]" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</div></td>
                         <td class="py-3 pr-4 font-medium text-accent whitespace-nowrap">${formatPrice(p.price)}</td>
+                        <td class="py-3 pr-4 font-medium text-accent whitespace-nowrap">${formatPrice(getUnitPrice(p))}</td>
                         <td class="py-3 pr-4"><span class="badge badge-${p.stockStatus==='in_stock'?'instock':p.stockStatus==='out_of_stock'?'outstock':'lowstock'}">${stockLabel(p.stockStatus)}</span></td>
                         <td class="py-3 pr-4"><div class="truncate max-w-[160px] text-txtSec" title="${escapeHtml(p.sourceName)}">${escapeHtml(p.sourceName)}</div></td>
                         <td class="py-3 pr-4 text-txtDim text-xs whitespace-nowrap">${escapeHtml(normalizeTime(p.updateTime))}</td>
@@ -458,10 +482,18 @@ function renderProductTable() {
     renderPagination(filtered.length, totalPages);
 }
 
-function togglePriceSort() {
-    if (state.priceSort === '') state.priceSort = 'asc';
-    else if (state.priceSort === 'asc') state.priceSort = 'desc';
-    else state.priceSort = '';
+function toggleProductSort(field) {
+    if (state.sortField !== field) {
+        state.sortField = field;
+        state.sortOrder = 'asc';
+    } else if (state.sortOrder === 'asc') {
+        state.sortOrder = 'desc';
+    } else if (state.sortOrder === 'desc') {
+        state.sortField = '';
+        state.sortOrder = '';
+    } else {
+        state.sortOrder = 'asc';
+    }
     state.productPage = 1;
     renderProductTable();
 }
@@ -522,7 +554,7 @@ function setSourceFilter(f) {
 }
 function selectSource(id) { state.selectedSourceId = state.selectedSourceId === id ? null : id; document.getElementById('f-source').value = state.selectedSourceId || ''; state.productPage = 1; renderSourceList(); renderProductTable(); }
 function onProductFilterChange() { state.productPage = 1; state.selectedSourceId = document.getElementById('f-source').value || null; renderSourceList(); renderProductTable(); }
-function resetProductFilters() { ['f-source','f-stock','f-update-time','f-price-min','f-price-max','f-keyword'].forEach(id=>document.getElementById(id).value=''); state.selectedSourceId = null; state.priceSort = ''; state.productPage = 1; renderSourceList(); renderProductTable(); }
+function resetProductFilters() { ['f-source','f-stock','f-update-time','f-price-min','f-price-max','f-keyword'].forEach(id=>document.getElementById(id).value=''); state.selectedSourceId = null; state.sortField = ''; state.sortOrder = ''; state.productPage = 1; renderSourceList(); renderProductTable(); }
 function goPage(n) { const totalPages = Math.max(1, Math.ceil(getFilteredProducts().length / PAGE_SIZE)); if (n < 1 || n > totalPages) return; state.productPage = n; renderProductTable(); document.getElementById('product-table-wrap').scrollTop = 0; }
 
 async function submitAdd() {

@@ -2,8 +2,8 @@
 # -*- coding: utf-8 -*-
 """Desktop window wrapper for the local web frontend."""
 
-import threading
 import socket
+import threading
 from http.server import ThreadingHTTPServer
 
 import webview
