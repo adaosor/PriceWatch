@@ -31,6 +31,9 @@ $stagingSettingsPath = Join-Path $stagingProjectRoot "settings.html"
 $stagingAssetsPath = Join-Path $stagingProjectRoot "assets"
 $stagingMonitorDataPath = Join-Path $stagingProjectRoot "monitor_data.json"
 $stagingEntryFile = Join-Path $stagingProjectRoot "desktop_app.py"
+$runtimeBackupRoot = Join-Path $stagingRoot "runtime-backup"
+$backupMonitorDataPath = Join-Path $runtimeBackupRoot "monitor_data.json"
+$backupLogsPath = Join-Path $runtimeBackupRoot "logs"
 
 function Reset-Directory([string]$path) {
   if (Test-Path $path) {
@@ -67,24 +70,45 @@ function Copy-RequiredFilesToStaging() {
   }
 }
 
+function Backup-RuntimeData() {
+  if (Test-Path $runtimeBackupRoot) {
+    Remove-Item -LiteralPath $runtimeBackupRoot -Recurse -Force
+  }
+  New-Item -ItemType Directory -Path $runtimeBackupRoot -Force | Out-Null
+
+  $rootMonitorDataPath = Join-Path $projectRoot "monitor_data.json"
+  $rootLogsPath = Join-Path $projectRoot "logs"
+
+  if (Test-Path $distMonitorDataPath) {
+    Copy-Item -LiteralPath $distMonitorDataPath -Destination $backupMonitorDataPath -Force
+  }
+  elseif (Test-Path $rootMonitorDataPath) {
+    Copy-Item -LiteralPath $rootMonitorDataPath -Destination $backupMonitorDataPath -Force
+  }
+
+  if (Test-Path $distLogsPath) {
+    Copy-Item -LiteralPath $distLogsPath -Destination $backupLogsPath -Recurse -Force
+  }
+  elseif (Test-Path $rootLogsPath) {
+    Copy-Item -LiteralPath $rootLogsPath -Destination $backupLogsPath -Recurse -Force
+  }
+}
+
 function Sync-RuntimeDataToDist() {
   if (-not (Test-Path $distPath)) {
     New-Item -ItemType Directory -Path $distPath | Out-Null
   }
 
-  $monitorDataPath = Join-Path $projectRoot "monitor_data.json"
-  $logsPath = Join-Path $projectRoot "logs"
-
-  if (Test-Path $monitorDataPath) {
-    Copy-Item -LiteralPath $monitorDataPath -Destination $distMonitorDataPath -Force
+  if (Test-Path $backupMonitorDataPath) {
+    Copy-Item -LiteralPath $backupMonitorDataPath -Destination $distMonitorDataPath -Force
   }
 
   if (Test-Path $distLogsPath) {
     Remove-Item -LiteralPath $distLogsPath -Recurse -Force
   }
 
-  if (Test-Path $logsPath) {
-    Copy-Item -LiteralPath $logsPath -Destination $distLogsPath -Recurse -Force
+  if (Test-Path $backupLogsPath) {
+    Copy-Item -LiteralPath $backupLogsPath -Destination $distLogsPath -Recurse -Force
   }
   else {
     New-Item -ItemType Directory -Path $distLogsPath | Out-Null
@@ -110,6 +134,7 @@ try {
   Reset-Directory $stagingRoot
   New-Item -ItemType Directory -Path $stagingProjectRoot -Force | Out-Null
   Copy-RequiredFilesToStaging
+  Backup-RuntimeData
 
   Write-Host "Cleaning previous build output..." -ForegroundColor Cyan
   foreach ($path in @("build", "dist")) {
