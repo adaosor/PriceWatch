@@ -4,7 +4,7 @@ let state = {
     sources: [],
     products: [],
     logs: [],
-    settings: { autoRefreshMinutes: 0, refreshConcurrency: 8, priceAlerts: [] },
+    settings: { autoRefreshMinutes: 0, refreshConcurrency: 8, desktopAlertEnabled: true, priceAlerts: [] },
     sourceFilter: 'all',
     selectedSourceId: null,
     productPage: 1,
@@ -19,8 +19,10 @@ let activeRefreshTaskId = null;
 let refreshPollTimer = null;
 let storageWarningShown = false;
 let autoRefreshTimer = null;
+let autoRefreshNextAt = 0;
 let settingsFingerprint = '';
 let activeRefreshSilent = false;
+let latestRefreshTask = null;
 const activeAlertKeys = new Set(JSON.parse(localStorage.getItem('price-alert-active') || '[]'));
 localStorage.removeItem('price-alert-notified');
 
@@ -44,9 +46,14 @@ function currentPriceLabel() {
 }
 function escapeHtml(s) { const d=document.createElement('div'); d.textContent=s ?? ''; return d.innerHTML; }
 function isValidUrl(s) { try { new URL(s); return true; } catch { return false; } }
-function statusLabel(s) { return {success:'成功',failed:'失败',refreshing:'刷新中',empty:'无商品',pending:'待刷新',idle:'待刷新'}[s]||s; }
+function statusLabel(s) { return {success:'成功',failed:'失败',refreshing:'刷新中',empty:'无商品',pending:'待刷新',idle:'空闲',paused:'暂停中'}[s]||s; }
 function stockLabel(s) { return {in_stock:'充足',out_of_stock:'缺货',low_stock:'库存低'}[s]||s; }
 function normalizeTime(s) { return (s || '').replace('T', ' ').slice(0, 19); }
+function randomizeAutoRefreshDelay(minutes) {
+    const baseMs = Math.max(1, Number(minutes || 0)) * 60000;
+    const factor = 0.7 + Math.random() * 0.6;
+    return Math.max(60000, Math.round(baseMs * factor));
+}
 async function handleImportFile(input) {
     const file = input.files && input.files[0];
     const fileNameEl = document.getElementById('modal-import-file-name');
@@ -86,12 +93,17 @@ function authPath(path) {
 }
 
 function openSettingsPage() {
-    window.location.href = authPath('/settings.html');
+    showModal('settings');
 }
 
 function normalizeSettings(settings={}) {
     const interval = Math.max(0, Math.min(1440, parseInt(settings.autoRefreshMinutes || 0, 10) || 0));
     const concurrency = Math.max(1, Math.min(32, parseInt(settings.refreshConcurrency || 8, 10) || 8));
+    const desktopAlertEnabled = settings.desktopAlertEnabled !== false;
+    const randomizeRefreshInterval = settings.randomizeRefreshInterval !== false;
+    const batchRefreshEnabled = settings.batchRefreshEnabled !== false;
+    const failureBackoffEnabled = settings.failureBackoffEnabled !== false;
+    const pauseOnVerificationEnabled = settings.pauseOnVerificationEnabled !== false;
     const priceAlerts = Array.isArray(settings.priceAlerts) ? settings.priceAlerts
         .map((alert, index) => ({
             id: String(alert.id || `alert-${Date.now()}-${index}`),
@@ -102,7 +114,16 @@ function normalizeSettings(settings={}) {
         }))
         .filter(alert => alert.keyword && alert.targetPrice > 0)
         : [];
-    return { autoRefreshMinutes: interval, refreshConcurrency: concurrency, priceAlerts };
+    return {
+        autoRefreshMinutes: interval,
+        refreshConcurrency: concurrency,
+        desktopAlertEnabled,
+        randomizeRefreshInterval,
+        batchRefreshEnabled,
+        failureBackoffEnabled,
+        pauseOnVerificationEnabled,
+        priceAlerts
+    };
 }
 
 function normalizeAlertStockStatus(status='any') {
@@ -171,14 +192,16 @@ function alertRuleRow(alert={}) {
         .map(value => `<option value="${value}" ${value === stockStatus ? 'selected' : ''}>${alertStockLabel(value)}</option>`)
         .join('');
     return `
-        <div class="alert-rule-row grid grid-cols-[1fr_110px_120px_42px_34px] gap-2 items-center" data-alert-id="${id}">
-            <input class="input alert-keyword" placeholder="关键词，如 iPhone" value="${keyword}">
-            <input class="input alert-price" type="number" min="0" step="0.01" placeholder="目标价" value="${escapeHtml(targetPrice)}">
+        <div class="alert-rule-row settings-alert-row grid grid-cols-[1.3fr_0.9fr_0.9fr_56px_44px] gap-2 items-center" data-alert-id="${id}">
+            <input class="input alert-keyword" placeholder="关键词" value="${keyword}">
+            <input class="input alert-price" type="number" min="0" step="0.01" placeholder="预期价格" value="${escapeHtml(targetPrice)}">
             <select class="input alert-stock">${stockOptions}</select>
-            <label class="flex items-center justify-center h-[34px]" title="启用提醒">
+            <label class="settings-alert-check" title="启用提醒">
                 <input class="alert-enabled" type="checkbox" ${checked}>
             </label>
-            <button class="btn btn-ghost btn-sm px-2 py-1 justify-center" onclick="removeAlertRuleRow(this)" title="删除"><i class="fa-solid fa-trash-can text-[11px]"></i></button>
+            <button class="btn btn-ghost btn-sm settings-alert-delete" type="button" onclick="removeAlertRuleRow(this)" title="删除">
+                <i class="fa-solid fa-trash-can text-[11px]"></i>
+            </button>
         </div>`;
 }
 
@@ -195,6 +218,11 @@ function removeAlertRuleRow(button) {
 function readSettingsForm() {
     const interval = parseInt(document.getElementById('settings-refresh-minutes')?.value || '0', 10) || 0;
     const concurrency = parseInt(document.getElementById('settings-refresh-concurrency')?.value || '8', 10) || 8;
+    const desktopAlertEnabled = document.getElementById('settings-desktop-alert-enabled')?.checked !== false;
+    const randomizeRefreshInterval = document.getElementById('settings-randomize-refresh-interval')?.checked !== false;
+    const batchRefreshEnabled = document.getElementById('settings-batch-refresh-enabled')?.checked !== false;
+    const failureBackoffEnabled = document.getElementById('settings-failure-backoff-enabled')?.checked !== false;
+    const pauseOnVerificationEnabled = document.getElementById('settings-pause-on-verification-enabled')?.checked !== false;
     const priceAlerts = [...document.querySelectorAll('.alert-rule-row')].map((row, index) => {
         const keyword = row.querySelector('.alert-keyword')?.value.trim() || '';
         const targetPrice = parseFloat(row.querySelector('.alert-price')?.value || '0') || 0;
@@ -208,7 +236,16 @@ function readSettingsForm() {
             enabled,
         };
     }).filter(alert => alert.keyword && alert.targetPrice > 0);
-    return normalizeSettings({ autoRefreshMinutes: interval, refreshConcurrency: concurrency, priceAlerts });
+    return normalizeSettings({
+        autoRefreshMinutes: interval,
+        refreshConcurrency: concurrency,
+        desktopAlertEnabled,
+        randomizeRefreshInterval,
+        batchRefreshEnabled,
+        failureBackoffEnabled,
+        pauseOnVerificationEnabled,
+        priceAlerts
+    });
 }
 
 function showModal(type, data) {
@@ -284,40 +321,72 @@ function showModal(type, data) {
             ? settings.priceAlerts.map(alert => alertRuleRow(alert)).join('')
             : alertRuleRow({ enabled: true });
         html = `
+            <div class="settings-modal">
             <div class="flex items-center justify-between mb-6">
-                <h3 class="text-xl font-bold">设置</h3>
-                <button onclick="hideModal()" class="text-muted hover:text-txt"><i class="fa-solid fa-xmark"></i></button>
+                <h3 class="text-[18px] font-bold text-txt">设置</h3>
+                <button onclick="hideModal()" class="settings-modal-close" type="button"><i class="fa-solid fa-xmark"></i></button>
             </div>
             <div class="space-y-5">
                 <div>
-                    <label class="block text-sm text-txtSec mb-2">自动刷新间隔</label>
-                    <div class="flex items-center gap-2">
-                        <input id="settings-refresh-minutes" class="input max-w-[160px]" type="number" min="0" max="1440" step="1" value="${settings.autoRefreshMinutes}">
-                        <span class="text-sm text-txtDim">分钟，填 0 表示关闭</span>
+                    <label class="block text-[13px] font-medium text-txtSec mb-3">自动刷新间隔</label>
+                    <div class="flex items-center gap-2.5 flex-wrap">
+                        <input id="settings-refresh-minutes" class="input settings-number-input" type="number" min="0" max="1440" step="1" value="${settings.autoRefreshMinutes}">
+                        <span class="text-[13px] text-txtDim">分钟，填 0 表示关闭</span>
                     </div>
                 </div>
                 <div>
-                    <label class="block text-sm text-txtSec mb-2">批量刷新并发数</label>
-                    <div class="flex items-center gap-2">
-                        <input id="settings-refresh-concurrency" class="input max-w-[160px]" type="number" min="1" max="32" step="1" value="${settings.refreshConcurrency}">
-                        <span class="text-sm text-txtDim">建议 4-12，过高可能触发站点限流</span>
+                    <label class="block text-[13px] font-medium text-txtSec mb-3">批量刷新并发数</label>
+                    <div class="flex items-center gap-2.5 flex-wrap">
+                        <input id="settings-refresh-concurrency" class="input settings-number-input" type="number" min="1" max="32" step="1" value="${settings.refreshConcurrency}">
+                        <span class="text-[13px] text-txtDim">建议 4-12，过高可能触发站点限流</span>
                     </div>
                 </div>
                 <div>
-                    <div class="flex items-center justify-between mb-2">
-                        <label class="block text-sm text-txtSec">关键词价格提醒</label>
-                        <button class="btn btn-ghost btn-sm" onclick="addAlertRuleRow()"><i class="fa-solid fa-plus text-[10px]"></i>添加</button>
+                    <label class="block text-[13px] font-medium text-txtSec mb-3">提醒方式</label>
+                    <div class="settings-toggle-list">
+                        <label class="settings-switch-row">
+                            <span>桌面右下角提醒</span>
+                            <input id="settings-desktop-alert-enabled" type="checkbox" ${settings.desktopAlertEnabled !== false ? 'checked' : ''}>
+                        </label>
                     </div>
-                    <div class="grid grid-cols-[1fr_110px_120px_42px_34px] gap-2 text-xs text-txtDim mb-2 px-1">
-                        <span>关键词</span><span>预期价格</span><span>库存状态</span><span>启用</span><span></span>
+                </div>
+                <div>
+                    <label class="block text-[13px] font-medium text-txtSec mb-3">刷新策略</label>
+                    <div class="settings-toggle-list">
+                        <label class="settings-switch-row">
+                            <span>随机化刷新间隔</span>
+                            <input id="settings-randomize-refresh-interval" type="checkbox" ${settings.randomizeRefreshInterval !== false ? 'checked' : ''}>
+                        </label>
+                        <label class="settings-switch-row">
+                            <span>分批轮询</span>
+                            <input id="settings-batch-refresh-enabled" type="checkbox" ${settings.batchRefreshEnabled !== false ? 'checked' : ''}>
+                        </label>
+                        <label class="settings-switch-row">
+                            <span>失败后指数退避</span>
+                            <input id="settings-failure-backoff-enabled" type="checkbox" ${settings.failureBackoffEnabled !== false ? 'checked' : ''}>
+                        </label>
+                        <label class="settings-switch-row">
+                            <span>命中验证后暂停来源</span>
+                            <input id="settings-pause-on-verification-enabled" type="checkbox" ${settings.pauseOnVerificationEnabled !== false ? 'checked' : ''}>
+                        </label>
+                    </div>
+                </div>
+                <div>
+                    <div class="flex items-center justify-between mb-3">
+                        <label class="block text-[13px] font-medium text-txtSec">关键词价格提醒</label>
+                        <button class="btn btn-ghost btn-sm settings-add-btn" type="button" onclick="addAlertRuleRow()"><i class="fa-solid fa-plus text-[10px]"></i>添加</button>
+                    </div>
+                    <div class="grid grid-cols-[1.3fr_0.9fr_0.9fr_56px_44px] gap-2 text-[12px] text-txtDim mb-2 px-1 settings-alert-head">
+                        <span>关键词</span><span>预期价格</span><span>库存状态</span><span class="text-center">启用</span><span></span>
                     </div>
                     <div id="settings-alert-list" class="space-y-2">${alertRows}</div>
-                    <p class="text-xs text-txtDim mt-3">刷新后商品名称或来源名称包含关键词，价格小于等于预期价格，且库存状态匹配时会提醒；同一规则和商品只提醒一次。</p>
+                    <p class="text-[12px] leading-6 text-txtDim mt-4">刷新后商品名称或来源名称包含关键词，价格小于等于预期价格，且库存状态匹配时会提醒；同一规则和商品只提醒一次。</p>
                 </div>
             </div>
             <div class="flex justify-end gap-3 pt-6">
-                <button class="btn btn-ghost" onclick="hideModal()">取消</button>
-                <button class="btn btn-primary" onclick="saveSettings()">保存设置</button>
+                <button class="btn btn-ghost settings-footer-btn" type="button" onclick="hideModal()">取消</button>
+                <button class="btn btn-primary settings-footer-btn" type="button" onclick="saveSettings()">保存设置</button>
+            </div>
             </div>`;
     } else if (type === 'delete-confirm') {
         html = `
@@ -450,11 +519,32 @@ function renderPriceDisplayToggle() {
     if (unitPriceButton) unitPriceButton.classList.toggle('active', state.priceDisplayMode === 'unitPrice');
 }
 
+function renderRefreshProgress(task = latestRefreshTask) {
+    const root = document.getElementById('refresh-progress');
+    const bar = document.getElementById('refresh-progress-bar');
+    const text = document.getElementById('refresh-progress-text');
+    if (!root || !bar || !text) return;
+    const total = Math.max(0, Number(task?.total || 0));
+    const completed = Math.max(0, Math.min(total, Number(task?.completed || 0)));
+    const running = Boolean(task) && task.status === 'running' && total > 0;
+    if (!running) {
+        root.hidden = true;
+        bar.style.width = '0%';
+        text.textContent = '刷新中 0/0';
+        return;
+    }
+    const percent = total > 0 ? Math.max(4, Math.round((completed / total) * 100)) : 0;
+    root.hidden = false;
+    bar.style.width = `${percent}%`;
+    text.textContent = `刷新中 ${completed}/${total}`;
+}
+
 function renderProductTable() {
     const wrap = document.getElementById('product-table-wrap');
     const filtered = getFilteredProducts();
     const showUnitMeta = state.priceDisplayMode === 'unitPrice';
     renderPriceDisplayToggle();
+    renderRefreshProgress();
     document.getElementById('product-count').textContent = filtered.length + ' 件';
     const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
     if (state.productPage > totalPages) state.productPage = totalPages;
@@ -516,6 +606,16 @@ function setPriceDisplayMode(mode) {
     state.priceDisplayMode = mode;
     state.productPage = 1;
     renderProductTable();
+}
+
+function togglePriceDisplayMode() {
+    setPriceDisplayMode(state.priceDisplayMode === 'price' ? 'unitPrice' : 'price');
+}
+
+function handlePriceDisplayToggleKeydown(event) {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    event.preventDefault();
+    togglePriceDisplayMode();
 }
 
 function renderPagination(total, totalPages) {
@@ -640,18 +740,29 @@ async function saveSettings() {
 
 function configureAutoRefresh() {
     if (autoRefreshTimer) {
-        clearInterval(autoRefreshTimer);
+        clearTimeout(autoRefreshTimer);
         autoRefreshTimer = null;
     }
+    autoRefreshNextAt = 0;
     const minutes = Number(state.settings?.autoRefreshMinutes || 0);
     if (minutes > 0) {
-        autoRefreshTimer = setInterval(() => refreshAll(true), minutes * 60000);
+        const delay = randomizeAutoRefreshDelay(minutes);
+        autoRefreshNextAt = Date.now() + delay;
+        autoRefreshTimer = setTimeout(async () => {
+            autoRefreshTimer = null;
+            await refreshAll(true);
+            configureAutoRefresh();
+        }, delay);
     }
 }
 
 function maybeRequestNotificationPermission() {
     if (!('Notification' in window)) return;
-    if (Notification.permission === 'default' && (state.settings.priceAlerts || []).some(alert => alert.enabled)) {
+    if (
+        Notification.permission === 'default' &&
+        state.settings.desktopAlertEnabled !== false &&
+        (state.settings.priceAlerts || []).some(alert => alert.enabled)
+    ) {
         Notification.requestPermission().catch(() => {});
     }
 }
@@ -673,14 +784,16 @@ function notifyPriceAlert(alert, products) {
     const countText = matchedProducts.length > 1 ? `等 ${matchedProducts.length} 个商品` : '';
     const body = `${product.name}${countText} 已到 ${formatPrice(product.price)}，目标 ${formatPrice(alert.targetPrice)}，库存：${stockLabel(product.stockStatus)}`;
     toast(`${alert.keyword} 到价：${product.name}${countText} ${formatPrice(product.price)}`, 'warning');
-    api('/api/notify', {method:'POST', body:{title, message: body}}).catch(() => {});
-    if (!('Notification' in window)) return;
-    if (Notification.permission === 'granted') {
-        new Notification(title, { body });
-    } else if (Notification.permission === 'default') {
-        Notification.requestPermission().then(permission => {
-            if (permission === 'granted') new Notification(title, { body });
-        }).catch(() => {});
+    if (state.settings.desktopAlertEnabled !== false) {
+        api('/api/notify', {method:'POST', body:{title, message: body}}).catch(() => {});
+        if (!('Notification' in window)) return;
+        if (Notification.permission === 'granted') {
+            new Notification(title, { body });
+        } else if (Notification.permission === 'default') {
+            Notification.requestPermission().then(permission => {
+                if (permission === 'granted') new Notification(title, { body });
+            }).catch(() => {});
+        }
     }
 }
 
@@ -743,8 +856,9 @@ function clearRefreshPoll() {
     }
 }
 
-function summarizeRefreshTask(task) {
-    return `成功 ${task.ok || 0}，失败 ${task.failed || 0}`;
+function summarizeRefreshTaskWithSkipped(task) {
+    const skipped = Number(task?.skipped || 0);
+    return `成功 ${task.ok || 0}，失败 ${task.failed || 0}${skipped ? `，跳过 ${skipped}` : ''}`;
 }
 
 async function pollRefreshTask(taskId) {
@@ -752,6 +866,7 @@ async function pollRefreshTask(taskId) {
     try {
         const res = await api(`/api/refresh_task?id=${encodeURIComponent(taskId)}`);
         const task = res.task;
+        latestRefreshTask = task || null;
         const running = task && task.status === 'running';
         applyData(res.data, {checkAlerts: !running, forceAlerts: !running && !activeRefreshSilent});
         render();
@@ -761,10 +876,14 @@ async function pollRefreshTask(taskId) {
             return;
         }
         activeRefreshTaskId = null;
-        if (task && !activeRefreshSilent) toast(`批量刷新完成：${summarizeRefreshTask(task)}`, task.failed ? 'warning' : 'success');
+        latestRefreshTask = null;
+        renderRefreshProgress(null);
+        if (task && !activeRefreshSilent) toast(`批量刷新完成：${summarizeRefreshTaskWithSkipped(task)}`, task.failed ? 'warning' : 'success');
         activeRefreshSilent = false;
     } catch(e) {
         activeRefreshTaskId = null;
+        latestRefreshTask = null;
+        renderRefreshProgress(null);
         if (!activeRefreshSilent) toast(e.message, 'error');
         activeRefreshSilent = false;
     }
@@ -780,25 +899,33 @@ async function refreshAll(silent=false) {
         if (!silent) toast('批量刷新已在后台开始','info');
         const res = await api('/api/refresh_all', {method:'POST', body:{}});
         const task = res.task;
+        latestRefreshTask = task || null;
         const running = task && task.status === 'running';
         const hasRefreshWork = task && Number(task.total || 0) > 0;
         applyData(res.data, {checkAlerts: hasRefreshWork && !running, forceAlerts: hasRefreshWork && !running && !silent});
         render();
         if (!task || task.total === 0) {
+            latestRefreshTask = null;
+            renderRefreshProgress(null);
             activeRefreshSilent = false;
             if (!silent) toast('没有可刷新的来源','info');
             return;
         }
         activeRefreshTaskId = task.id;
         if (task.status === 'running') {
+            renderRefreshProgress(task);
             refreshPollTimer = setTimeout(() => pollRefreshTask(task.id), 1200);
         } else {
             activeRefreshTaskId = null;
-            if (!silent) toast(`批量刷新完成：${summarizeRefreshTask(task)}`, task.failed ? 'warning' : 'success');
+            latestRefreshTask = null;
+            renderRefreshProgress(null);
+            if (!silent) toast(`批量刷新完成：${summarizeRefreshTaskWithSkipped(task)}`, task.failed ? 'warning' : 'success');
             activeRefreshSilent = false;
         }
     } catch(e) {
         activeRefreshTaskId = null;
+        latestRefreshTask = null;
+        renderRefreshProgress(null);
         activeRefreshSilent = false;
         if (!silent) toast(e.message,'error');
     }

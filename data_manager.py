@@ -17,7 +17,24 @@ from models import DATA_FILE
 DEFAULT_SETTINGS = {
     "autoRefreshMinutes": 0,
     "refreshConcurrency": 8,
+    "desktopAlertEnabled": True,
+    "randomizeRefreshInterval": True,
+    "batchRefreshEnabled": True,
+    "failureBackoffEnabled": True,
+    "pauseOnVerificationEnabled": True,
     "priceAlerts": [],
+}
+
+DEFAULT_URL_ENTRY = {
+    "url": "",
+    "name": "",
+    "lastRefreshTime": "",
+    "refreshStatus": "idle",
+    "lastError": "",
+    "lastScrapeStrategy": "",
+    "refreshFailCount": 0,
+    "pauseUntil": "",
+    "pauseReason": "",
 }
 
 class DataManager:
@@ -72,6 +89,12 @@ class DataManager:
                 status = str(entry.get("refreshStatus", "")).strip() or "idle"
                 last_error = str(entry.get("lastError", "")).strip()
                 last_strategy = str(entry.get("lastScrapeStrategy", "")).strip()
+                try:
+                    fail_count = max(0, int(entry.get("refreshFailCount", 0) or 0))
+                except (TypeError, ValueError):
+                    fail_count = 0
+                pause_until = str(entry.get("pauseUntil", "")).strip()
+                pause_reason = str(entry.get("pauseReason", "")).strip()
             else:
                 url = str(entry).strip()
                 name = ""
@@ -79,6 +102,9 @@ class DataManager:
                 status = "idle"
                 last_error = ""
                 last_strategy = ""
+                fail_count = 0
+                pause_until = ""
+                pause_reason = ""
             if not url or url in seen:
                 continue
             seen.add(url)
@@ -89,6 +115,9 @@ class DataManager:
                 "refreshStatus": status,
                 "lastError": last_error,
                 "lastScrapeStrategy": last_strategy,
+                "refreshFailCount": fail_count,
+                "pauseUntil": pause_until,
+                "pauseReason": pause_reason,
             })
 
         data["urls"] = normalized_urls
@@ -114,6 +143,11 @@ class DataManager:
             concurrency = 8
         concurrency = max(1, min(concurrency, 32))
 
+        desktop_alert_enabled = bool(settings.get("desktopAlertEnabled", True))
+        randomize_refresh_interval = bool(settings.get("randomizeRefreshInterval", True))
+        batch_refresh_enabled = bool(settings.get("batchRefreshEnabled", True))
+        failure_backoff_enabled = bool(settings.get("failureBackoffEnabled", True))
+        pause_on_verification_enabled = bool(settings.get("pauseOnVerificationEnabled", True))
         alerts = []
         for idx, alert in enumerate(settings.get("priceAlerts", [])):
             if not isinstance(alert, dict):
@@ -139,6 +173,11 @@ class DataManager:
         return {
             "autoRefreshMinutes": interval,
             "refreshConcurrency": concurrency,
+            "desktopAlertEnabled": desktop_alert_enabled,
+            "randomizeRefreshInterval": randomize_refresh_interval,
+            "batchRefreshEnabled": batch_refresh_enabled,
+            "failureBackoffEnabled": failure_backoff_enabled,
+            "pauseOnVerificationEnabled": pause_on_verification_enabled,
             "priceAlerts": alerts,
         }
 
@@ -198,6 +237,11 @@ class DataManager:
             return {
                 "autoRefreshMinutes": settings["autoRefreshMinutes"],
                 "refreshConcurrency": settings["refreshConcurrency"],
+                "desktopAlertEnabled": settings["desktopAlertEnabled"],
+                "randomizeRefreshInterval": settings["randomizeRefreshInterval"],
+                "batchRefreshEnabled": settings["batchRefreshEnabled"],
+                "failureBackoffEnabled": settings["failureBackoffEnabled"],
+                "pauseOnVerificationEnabled": settings["pauseOnVerificationEnabled"],
                 "priceAlerts": [alert.copy() for alert in settings["priceAlerts"]],
             }
 
@@ -238,6 +282,10 @@ class DataManager:
                 "lastRefreshTime": "",
                 "refreshStatus": "idle",
                 "lastError": "",
+                "lastScrapeStrategy": "",
+                "refreshFailCount": 0,
+                "pauseUntil": "",
+                "pauseReason": "",
             })
             self.save()
             return True
@@ -279,6 +327,86 @@ class DataManager:
             if status == "success":
                 entry["lastRefreshTime"] = datetime.now().isoformat()
             self.save()
+
+    def get_url_refresh_meta(self, url: str) -> Dict:
+        with self._lock:
+            entry = self._find_url_entry(url)
+            if not entry:
+                return {
+                    "refreshFailCount": 0,
+                    "pauseUntil": "",
+                    "pauseReason": "",
+                    "lastScrapeStrategy": "",
+                }
+            return {
+                "refreshFailCount": max(0, int(entry.get("refreshFailCount", 0) or 0)),
+                "pauseUntil": str(entry.get("pauseUntil", "")).strip(),
+                "pauseReason": str(entry.get("pauseReason", "")).strip(),
+                "lastScrapeStrategy": str(entry.get("lastScrapeStrategy", "")).strip(),
+            }
+
+    def mark_refresh_success(self, url: str):
+        with self._lock:
+            entry = self._find_url_entry(url)
+            if not entry:
+                return
+            entry["refreshFailCount"] = 0
+            entry["pauseUntil"] = ""
+            entry["pauseReason"] = ""
+            self.save()
+
+    def mark_refresh_failure(self, url: str, error: str, pause_until: str = "", pause_reason: str = "") -> int:
+        with self._lock:
+            entry = self._find_url_entry(url)
+            if not entry:
+                return 0
+            fail_count = max(0, int(entry.get("refreshFailCount", 0) or 0)) + 1
+            entry["refreshFailCount"] = fail_count
+            entry["lastError"] = str(error or "").strip()
+            entry["pauseUntil"] = str(pause_until or "").strip()
+            entry["pauseReason"] = str(pause_reason or "").strip()
+            self.save()
+            return fail_count
+
+    def is_url_paused(self, url: str) -> bool:
+        with self._lock:
+            entry = self._find_url_entry(url)
+            if not entry:
+                return False
+            pause_until = str(entry.get("pauseUntil", "")).strip()
+            if not pause_until:
+                return False
+            try:
+                return datetime.now() < datetime.fromisoformat(pause_until)
+            except ValueError:
+                entry["pauseUntil"] = ""
+                entry["pauseReason"] = ""
+                self.save()
+                return False
+
+    def get_refreshable_urls(self) -> List[str]:
+        with self._lock:
+            now = datetime.now()
+            urls = []
+            changed = False
+            for entry in self.data["urls"]:
+                pause_until = str(entry.get("pauseUntil", "")).strip()
+                if pause_until:
+                    try:
+                        paused = now < datetime.fromisoformat(pause_until)
+                    except ValueError:
+                        paused = False
+                    if paused:
+                        continue
+                    entry["pauseUntil"] = ""
+                    entry["pauseReason"] = ""
+                    if entry.get("refreshStatus") == "paused":
+                        entry["refreshStatus"] = "idle"
+                    changed = True
+                urls.append(entry["url"])
+            if changed:
+                self.save()
+            return urls
 
     def get_url_strategy(self, url: str) -> str:
         with self._lock:

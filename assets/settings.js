@@ -1,5 +1,14 @@
 const APP_TOKEN = document.querySelector('meta[name="app-token"]')?.content || '';
-const defaultSettings = { autoRefreshMinutes: 0, refreshConcurrency: 8, priceAlerts: [] };
+const defaultSettings = {
+    autoRefreshMinutes: 0,
+    refreshConcurrency: 8,
+    desktopAlertEnabled: true,
+    randomizeRefreshInterval: true,
+    batchRefreshEnabled: true,
+    failureBackoffEnabled: true,
+    pauseOnVerificationEnabled: true,
+    priceAlerts: []
+};
 let savedSettings = structuredClone(defaultSettings);
 let isSaving = false;
 
@@ -55,7 +64,7 @@ function alertStockLabel(status = 'any') {
         any: '任意',
         available: '有货',
         in_stock: '充足',
-        low_stock: '低库存',
+        low_stock: '库存低',
         out_of_stock: '缺货'
     }[normalizeAlertStockStatus(status)] || '任意';
 }
@@ -63,6 +72,11 @@ function alertStockLabel(status = 'any') {
 function normalizeSettings(settings = {}) {
     const autoRefreshMinutes = Math.max(0, Math.min(1440, parseInt(settings.autoRefreshMinutes || 0, 10) || 0));
     const refreshConcurrency = Math.max(1, Math.min(32, parseInt(settings.refreshConcurrency || 8, 10) || 8));
+    const desktopAlertEnabled = settings.desktopAlertEnabled !== false;
+    const randomizeRefreshInterval = settings.randomizeRefreshInterval !== false;
+    const batchRefreshEnabled = settings.batchRefreshEnabled !== false;
+    const failureBackoffEnabled = settings.failureBackoffEnabled !== false;
+    const pauseOnVerificationEnabled = settings.pauseOnVerificationEnabled !== false;
     const priceAlerts = Array.isArray(settings.priceAlerts)
         ? settings.priceAlerts
             .map((alert, index) => ({
@@ -74,7 +88,16 @@ function normalizeSettings(settings = {}) {
             }))
             .filter(alert => alert.keyword && alert.targetPrice > 0)
         : [];
-    return { autoRefreshMinutes, refreshConcurrency, priceAlerts };
+    return {
+        autoRefreshMinutes,
+        refreshConcurrency,
+        desktopAlertEnabled,
+        randomizeRefreshInterval,
+        batchRefreshEnabled,
+        failureBackoffEnabled,
+        pauseOnVerificationEnabled,
+        priceAlerts
+    };
 }
 
 function alertRuleRow(alert = {}) {
@@ -143,6 +166,16 @@ function updatePermissionStatus() {
 function renderSettingsForm(settings) {
     document.getElementById('settings-refresh-minutes').value = String(settings.autoRefreshMinutes);
     document.getElementById('settings-refresh-concurrency').value = String(settings.refreshConcurrency);
+    const desktopAlertToggle = document.getElementById('settings-desktop-alert-enabled');
+    if (desktopAlertToggle) desktopAlertToggle.checked = settings.desktopAlertEnabled !== false;
+    const randomizeToggle = document.getElementById('settings-randomize-refresh-interval');
+    if (randomizeToggle) randomizeToggle.checked = settings.randomizeRefreshInterval !== false;
+    const batchToggle = document.getElementById('settings-batch-refresh-enabled');
+    if (batchToggle) batchToggle.checked = settings.batchRefreshEnabled !== false;
+    const backoffToggle = document.getElementById('settings-failure-backoff-enabled');
+    if (backoffToggle) backoffToggle.checked = settings.failureBackoffEnabled !== false;
+    const verificationToggle = document.getElementById('settings-pause-on-verification-enabled');
+    if (verificationToggle) verificationToggle.checked = settings.pauseOnVerificationEnabled !== false;
     const list = document.getElementById('settings-alert-list');
     list.innerHTML = settings.priceAlerts.length ? settings.priceAlerts.map(alertRuleRow).join('') : '';
     bindDirtyTracking(document);
@@ -154,6 +187,11 @@ function renderSettingsForm(settings) {
 function readSettingsForm() {
     const autoRefreshMinutes = parseInt(document.getElementById('settings-refresh-minutes')?.value || '0', 10) || 0;
     const refreshConcurrency = parseInt(document.getElementById('settings-refresh-concurrency')?.value || '8', 10) || 8;
+    const desktopAlertEnabled = document.getElementById('settings-desktop-alert-enabled')?.checked !== false;
+    const randomizeRefreshInterval = document.getElementById('settings-randomize-refresh-interval')?.checked !== false;
+    const batchRefreshEnabled = document.getElementById('settings-batch-refresh-enabled')?.checked !== false;
+    const failureBackoffEnabled = document.getElementById('settings-failure-backoff-enabled')?.checked !== false;
+    const pauseOnVerificationEnabled = document.getElementById('settings-pause-on-verification-enabled')?.checked !== false;
     const priceAlerts = [...document.querySelectorAll('.alert-rule-row')].map((row, index) => {
         const keyword = row.querySelector('.alert-keyword')?.value.trim() || '';
         const targetPrice = parseFloat(row.querySelector('.alert-price')?.value || '0') || 0;
@@ -167,7 +205,16 @@ function readSettingsForm() {
             enabled
         };
     }).filter(alert => alert.keyword && alert.targetPrice > 0);
-    return normalizeSettings({ autoRefreshMinutes, refreshConcurrency, priceAlerts });
+    return normalizeSettings({
+        autoRefreshMinutes,
+        refreshConcurrency,
+        desktopAlertEnabled,
+        randomizeRefreshInterval,
+        batchRefreshEnabled,
+        failureBackoffEnabled,
+        pauseOnVerificationEnabled,
+        priceAlerts
+    });
 }
 
 function addAlertRuleRow() {
@@ -195,11 +242,18 @@ function updateStatusSummary() {
     const enabledCount = current.priceAlerts.filter(alert => alert.enabled).length;
     const autoRefreshText = current.autoRefreshMinutes > 0 ? `${current.autoRefreshMinutes} 分钟一次` : '已关闭自动刷新';
     const concurrencyText = `${current.refreshConcurrency} 并发`;
+    const desktopText = current.desktopAlertEnabled ? '桌面提醒开' : '桌面提醒关';
+    const strategyText = [
+        current.randomizeRefreshInterval ? '随机间隔开' : '随机间隔关',
+        current.batchRefreshEnabled ? '分批轮询开' : '分批轮询关',
+        current.failureBackoffEnabled ? '指数退避开' : '指数退避关',
+        current.pauseOnVerificationEnabled ? '验证暂停开' : '验证暂停关'
+    ].join('，');
 
     document.getElementById('dirty-indicator').textContent = dirty ? '有未保存修改' : '否';
     document.getElementById('enabled-alert-count').textContent = `${enabledCount} 条`;
-    document.getElementById('refresh-summary').textContent = `${autoRefreshText}，${concurrencyText}`;
-    document.title = dirty ? 'PriceWatch Settings *' : 'PriceWatch Settings';
+    document.getElementById('refresh-summary').textContent = `${autoRefreshText}，${concurrencyText}，${desktopText}，${strategyText}`;
+    document.title = dirty ? 'PriceWatch 设置 *' : 'PriceWatch 设置';
     window.onbeforeunload = dirty ? () => '设置尚未保存，确定要离开吗？' : null;
 }
 

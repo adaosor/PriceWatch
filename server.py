@@ -9,13 +9,16 @@ import base64
 import hmac
 import ipaddress
 import json
+import math
 import os
 from pathlib import Path
+import random
 import secrets
 import shutil
 import subprocess
 import sys
 import threading
+import time
 import urllib.parse
 import uuid
 
@@ -39,6 +42,22 @@ if not Path(DATA_FILE).exists():
         shutil.copyfile(bundled_data, DATA_FILE)
 
 db = DataManager()
+
+CAPTCHA_KEYWORDS = (
+    "验证您是真人",
+    "验证您是真人",
+    "请完成以下操作",
+    "滑块",
+    "拖动到最右边",
+    "captcha",
+    "challenge",
+    "verify you are human",
+)
+BATCH_SIZE_LIMIT = 3
+MIN_REFRESH_CONCURRENCY = 1
+DEFAULT_BATCH_DELAY_SECONDS = (4.0, 10.0)
+CAPTCHA_PAUSE_MINUTES = 45
+MAX_BACKOFF_MINUTES = 180
 
 
 class RequestRejected(Exception):
@@ -98,6 +117,7 @@ def stock_status_to_frontend(status: str) -> str:
 def to_frontend_source(entry: dict) -> dict:
     url = entry.get("url", "")
     name = entry.get("name") or url
+    pause_until = entry.get("pauseUntil", "")
     return {
         "id": source_id(url),
         "name": name,
@@ -105,6 +125,9 @@ def to_frontend_source(entry: dict) -> dict:
         "status": source_status_to_frontend(entry.get("refreshStatus", "idle")),
         "lastRefresh": entry.get("lastRefreshTime", ""),
         "failReason": entry.get("lastError", ""),
+        "failCount": entry.get("refreshFailCount", 0),
+        "pauseUntil": pause_until,
+        "pauseReason": entry.get("pauseReason", ""),
     }
 
 
@@ -152,6 +175,38 @@ def response_data() -> dict:
         "storage": db.get_storage_status(),
         "settings": db.get_settings(),
     }
+
+
+def is_captcha_or_human_verification(message: str) -> bool:
+    lowered = str(message or "").lower()
+    return any(keyword.lower() in lowered for keyword in CAPTCHA_KEYWORDS)
+
+
+def compute_failure_pause_minutes(
+    fail_count: int,
+    verification_hit: bool,
+    failure_backoff_enabled: bool,
+    pause_on_verification_enabled: bool,
+) -> int:
+    if verification_hit and pause_on_verification_enabled:
+        return CAPTCHA_PAUSE_MINUTES
+    if not failure_backoff_enabled:
+        return 0
+    if fail_count <= 0:
+        return 0
+    return min(MAX_BACKOFF_MINUTES, int(math.pow(2, min(fail_count - 1, 6)) * 2))
+
+
+def pause_until_from_now(minutes: int) -> str:
+    if minutes <= 0:
+        return ""
+    return (datetime.now() + timedelta(minutes=minutes)).isoformat(timespec="seconds")
+
+
+def random_delay_seconds(start: float, end: float) -> float:
+    low = min(start, end)
+    high = max(start, end)
+    return random.uniform(low, high)
 
 
 def write_export_csv_file() -> Path:
@@ -243,19 +298,47 @@ def validate_monitor_url(url: str) -> tuple[bool, str]:
 
 
 def refresh_url(url: str) -> tuple[bool, str]:
+    if db.is_url_paused(url):
+        meta = db.get_url_refresh_meta(url)
+        pause_reason = meta.get("pauseReason", "") or "当前来源处于暂停期"
+        pause_until = meta.get("pauseUntil", "")
+        message = f"{pause_reason}，暂停至 {pause_until}" if pause_until else pause_reason
+        db.update_url_status(url, "paused", message)
+        return False, message
+
     db.update_url_status(url, "refreshing")
     try:
         products, strategy = ProductScraper.scrape_with_strategy(url, db.get_url_strategy(url))
         db.replace_products_for_url(url, products)
         if strategy:
             db.set_url_strategy(url, strategy)
+        db.mark_refresh_success(url)
         db.update_url_status(url, "empty" if not products else "success")
         return True, ""
     except Exception as ex:
         message = str(ex)
+        settings = db.get_settings()
+        verification_hit = is_captcha_or_human_verification(message)
+        fail_count = db.get_url_refresh_meta(url).get("refreshFailCount", 0) + 1
+        pause_minutes = compute_failure_pause_minutes(
+            fail_count,
+            verification_hit,
+            settings.get("failureBackoffEnabled", True),
+            settings.get("pauseOnVerificationEnabled", True),
+        )
+        pause_reason = "命中验证，已暂停该来源" if verification_hit else "连续失败，已自动退避"
+        pause_until = pause_until_from_now(pause_minutes)
         db.clear_products_for_url(url)
         log_scrape_failure(url, db.get_url_display(url), message)
-        db.update_url_status(url, "failed", message)
+        db.mark_refresh_failure(
+            url,
+            message,
+            pause_until if pause_minutes > 0 else "",
+            pause_reason if pause_minutes > 0 else "",
+        )
+        db.update_url_status(url, "paused" if pause_minutes > 0 else "failed", message)
+        if pause_minutes > 0:
+            message = f"{message}；{pause_reason} {pause_minutes} 分钟"
         return False, message
 
 
@@ -265,7 +348,7 @@ class RefreshTaskManager:
         self._tasks: dict[str, dict] = {}
         self._latest_id = ""
 
-    def start(self, urls: list[str], max_workers: int = 8) -> dict:
+    def start(self, urls: list[str], max_workers: int = 8, batch_refresh_enabled: bool = True) -> dict:
         with self._lock:
             active = self._active_task()
             if active:
@@ -279,8 +362,10 @@ class RefreshTaskManager:
                 "completed": 0,
                 "ok": 0,
                 "failed": 0,
+                "skipped": 0,
                 "results": [],
                 "maxWorkers": max_workers,
+                "batchRefreshEnabled": batch_refresh_enabled,
                 "startedAt": datetime.now().isoformat(timespec="seconds"),
                 "finishedAt": "" if urls else datetime.now().isoformat(timespec="seconds"),
             }
@@ -288,7 +373,7 @@ class RefreshTaskManager:
             self._latest_id = task_id
 
         if urls:
-            thread = threading.Thread(target=self._run, args=(task_id, urls, max_workers), daemon=True)
+            thread = threading.Thread(target=self._run, args=(task_id, urls, max_workers, batch_refresh_enabled), daemon=True)
             thread.start()
         return self.get(task_id)
 
@@ -306,17 +391,27 @@ class RefreshTaskManager:
                 return self._snapshot(latest)
         return None
 
-    def _run(self, task_id: str, urls: list[str], max_workers: int):
-        max_workers = min(max_workers, max(1, len(urls)))
-        with ThreadPoolExecutor(max_workers=max_workers) as executor:
-            futures = {executor.submit(refresh_url, url): url for url in urls}
-            for future in as_completed(futures):
-                url = futures[future]
-                try:
-                    ok, message = future.result()
-                except Exception as ex:
-                    ok, message = False, str(ex)
-                self._record_result(task_id, url, ok, message)
+    def _run(self, task_id: str, urls: list[str], max_workers: int, batch_refresh_enabled: bool):
+        urls = [url for url in urls if url]
+        if batch_refresh_enabled:
+            worker_count = min(max(MIN_REFRESH_CONCURRENCY, max_workers // 2 or 1), BATCH_SIZE_LIMIT, max(1, len(urls)))
+            batch_size = min(BATCH_SIZE_LIMIT, worker_count, max(1, len(urls)))
+        else:
+            worker_count = min(max(MIN_REFRESH_CONCURRENCY, max_workers), max(1, len(urls)))
+            batch_size = len(urls) or 1
+        for batch_start in range(0, len(urls), batch_size):
+            batch = urls[batch_start:batch_start + batch_size]
+            with ThreadPoolExecutor(max_workers=min(worker_count, len(batch))) as executor:
+                futures = {executor.submit(refresh_url, url): url for url in batch}
+                for future in as_completed(futures):
+                    url = futures[future]
+                    try:
+                        ok, message = future.result()
+                    except Exception as ex:
+                        ok, message = False, str(ex)
+                    self._record_result(task_id, url, ok, message)
+            if batch_refresh_enabled and batch_start + batch_size < len(urls):
+                time.sleep(random_delay_seconds(*DEFAULT_BATCH_DELAY_SECONDS))
         self._finish(task_id)
 
     def _record_result(self, task_id: str, url: str, ok: bool, message: str):
@@ -329,6 +424,8 @@ class RefreshTaskManager:
                 task["ok"] += 1
             else:
                 task["failed"] += 1
+                if "暂停至" in str(message):
+                    task["skipped"] += 1
             task["results"].append({"url": url, "ok": ok, "error": message})
 
     def _finish(self, task_id: str):
@@ -463,9 +560,13 @@ class Handler(SimpleHTTPRequestHandler):
             ok, message = refresh_url(url)
             return self.send_json({"ok": ok, "error": message, "data": response_data()})
         if path == "/api/refresh_all":
-            urls = db.get_urls()
+            urls = db.get_refreshable_urls()
             settings = db.get_settings()
-            task = refresh_tasks.start(urls, settings.get("refreshConcurrency", 8))
+            task = refresh_tasks.start(
+                urls,
+                settings.get("refreshConcurrency", 8),
+                settings.get("batchRefreshEnabled", True),
+            )
             return self.send_json({
                 "ok": True,
                 "task": task,

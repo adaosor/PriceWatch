@@ -76,16 +76,22 @@
                         <h2 class="text-lg font-bold tracking-tight">商品列表</h2>
                         <span id="product-count" class="badge badge-success text-xs"></span>
                     </div>
+                    <div id="refresh-progress" class="refresh-progress" aria-live="polite" hidden>
+                        <div class="refresh-progress-track">
+                            <div id="refresh-progress-bar" class="refresh-progress-bar"></div>
+                        </div>
+                        <div id="refresh-progress-text" class="refresh-progress-text">刷新中 0/0</div>
+                    </div>
                     <div class="flex items-center gap-2">
-                        <div id="price-display-toggle" class="price-toggle" role="tablist" aria-label="价格显示模式">
-                            <button type="button" class="price-toggle-btn active" data-mode="price" onclick="setPriceDisplayMode('price')">标价</button>
+                        <div id="price-display-toggle" class="price-toggle" role="button" tabindex="0" aria-label="价格显示模式" onclick="togglePriceDisplayMode()" onkeydown="handlePriceDisplayToggleKeydown(event)">
+                            <button type="button" class="price-toggle-btn active" data-mode="price" tabindex="-1">标价</button>
                             <span class="price-toggle-separator">|</span>
-                            <button type="button" class="price-toggle-btn" data-mode="unitPrice" onclick="setPriceDisplayMode('unitPrice')">单价</button>
+                            <button type="button" class="price-toggle-btn" data-mode="unitPrice" tabindex="-1">单价</button>
                         </div>
                         <button class="btn btn-primary btn-sm w-[92px] justify-center" onclick="refreshAll()">
                             <i class="fa-solid fa-arrows-rotate text-[10px]"></i>批量刷新
                         </button>
-                        <button class="btn btn-ghost btn-sm w-[92px] justify-center" onclick="openSettingsPage()">
+                        <button class="btn btn-ghost btn-sm w-[92px] justify-center" onclick="showModal('settings')">
                             <i class="fa-solid fa-gear text-[10px]"></i>设置
                         </button>
                     </div>
