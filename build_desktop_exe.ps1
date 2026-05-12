@@ -27,7 +27,6 @@ $distLogsPath = Join-Path $distPath "logs"
 $stagingRoot = Join-Path $projectRoot ".build-staging"
 $stagingProjectRoot = Join-Path $stagingRoot "project"
 $stagingIndexPath = Join-Path $stagingProjectRoot "index.html"
-$stagingSettingsPath = Join-Path $stagingProjectRoot "settings.html"
 $stagingAssetsPath = Join-Path $stagingProjectRoot "assets"
 $stagingMonitorDataPath = Join-Path $stagingProjectRoot "monitor_data.json"
 $stagingEntryFile = Join-Path $stagingProjectRoot "desktop_app.py"
@@ -50,7 +49,6 @@ function Copy-RequiredFilesToStaging() {
     "data_manager.py",
     "scraper.py",
     "index.html",
-    "settings.html",
     "requirements.txt",
     "monitor_data.json",
     "assets"
@@ -147,20 +145,50 @@ try {
   Write-Host "Building PriceWatch.exe..." -ForegroundColor Cyan
   Push-Location $stagingProjectRoot
   try {
-    python -m PyInstaller `
-      --name PriceWatch `
-      --onefile `
-      --windowed `
-      --clean `
-      --distpath "$distPath" `
-      --workpath (Join-Path $stagingRoot "build") `
-      --specpath $stagingRoot `
-      --add-data "${stagingIndexPath};." `
-      --add-data "${stagingSettingsPath};." `
-      --add-data "${stagingAssetsPath};assets" `
-      --add-data "${stagingMonitorDataPath};." `
-      --hidden-import "webview.platforms.edgechromium" `
+    $pyInstallerArgs = @(
+      "--name", "PriceWatch",
+      "--onefile",
+      "--windowed",
+      "--clean",
+      "--distpath", "$distPath",
+      "--workpath", (Join-Path $stagingRoot "build"),
+      "--specpath", $stagingRoot,
+      "--add-data", "${stagingIndexPath};.",
+      "--add-data", "${stagingAssetsPath};assets",
+      "--add-data", "${stagingMonitorDataPath};.",
+      "--hidden-import", "webview.platforms.edgechromium",
+      "--hidden-import", "webview.platforms.winforms",
+      "--exclude-module", "webview.platforms.android",
+      "--exclude-module", "webview.platforms.cef",
+      "--exclude-module", "webview.platforms.cocoa",
+      "--exclude-module", "webview.platforms.gtk",
+      "--exclude-module", "webview.platforms.mshtml",
+      "--exclude-module", "webview.platforms.qt",
+      "--exclude-module", "gi",
+      "--exclude-module", "qtpy",
+      "--exclude-module", "PyQt5",
+      "--exclude-module", "PyQt6",
+      "--exclude-module", "PySide2",
+      "--exclude-module", "PySide6",
+      "--exclude-module", "cefpython3",
+      "--exclude-module", "tkinter",
+      "--exclude-module", "numpy",
+      "--exclude-module", "PIL",
+      "--exclude-module", "cryptography",
+      "--exclude-module", "bcrypt",
+      "--exclude-module", "psutil",
+      "--exclude-module", "yaml",
+      "--exclude-module", "tornado",
+      "--exclude-module", "pygments",
+      "--exclude-module", "jinja2",
+      "--exclude-module", "mako",
+      "--exclude-module", "markupsafe",
+      "--exclude-module", "charset_normalizer",
       "$stagingEntryFile"
+    )
+
+    python -m PyInstaller `
+      @pyInstallerArgs
   }
   finally {
     Pop-Location

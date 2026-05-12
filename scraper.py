@@ -44,7 +44,7 @@ class ProductScraper:
 
     @staticmethod
     def scrape_with_strategy(url: str, preferred_strategy: str = "") -> tuple[List[Dict], str]:
-        strategies = ["shop_api", "storefront_api", "getacc_shop", "html"]
+        strategies = ["shop_api", "storefront_api", "getacc_shop", "dujiao_next", "html"]
         if preferred_strategy in strategies:
             strategies = [preferred_strategy] + [name for name in strategies if name != preferred_strategy]
 
@@ -62,6 +62,8 @@ class ProductScraper:
             return ProductScraper._scrape_storefront_api(url)
         if strategy == "getacc_shop":
             return ProductScraper._scrape_getacc_shop(url)
+        if strategy == "dujiao_next":
+            return ProductScraper._scrape_dujiao_next(url)
         if strategy != "html":
             return None
         html = ProductScraper._fetch(url)
@@ -294,6 +296,43 @@ class ProductScraper:
         return ProductScraper._dedupe_products(products)
 
     @staticmethod
+    def _scrape_dujiao_next(url: str) -> Optional[List[Dict]]:
+        parsed = urlparse(url)
+        base_url = f"{parsed.scheme}://{parsed.netloc}"
+        products = []
+        page = 1
+        page_size = 100
+
+        while True:
+            try:
+                result = ProductScraper._get_json(
+                    f"{base_url}/api/v1/public/products?page={page}&page_size={page_size}",
+                    url,
+                    timeout=15,
+                )
+            except RuntimeError:
+                return None if page == 1 else ProductScraper._dedupe_products(products)
+
+            if result.get("status_code") != 0:
+                return None if page == 1 else ProductScraper._dedupe_products(products)
+
+            items = result.get("data", [])
+            if not isinstance(items, list):
+                return None if page == 1 else ProductScraper._dedupe_products(products)
+
+            for item in items:
+                if isinstance(item, dict):
+                    products.extend(ProductScraper._make_dujiao_next_products(url, item))
+
+            pagination = result.get("pagination") or {}
+            total_page = int(ProductScraper._number_from_value(pagination.get("total_page")) or 1)
+            if page >= total_page or len(items) < page_size:
+                break
+            page += 1
+
+        return ProductScraper._dedupe_products(products)
+
+    @staticmethod
     def _get_json(url: str, referer: str, timeout: int = 25) -> Dict:
         request = Request(
             url,
@@ -340,6 +379,67 @@ class ProductScraper:
             "source": url,
             "updateTime": now,
         }
+
+    @staticmethod
+    def _make_dujiao_next_products(url: str, item: Dict) -> List[Dict]:
+        title = item.get("title") or {}
+        base_name = ProductScraper._clean_text(
+            title.get("zh-CN") or title.get("zh-TW") or title.get("en-US") or item.get("slug") or "商品"
+        )
+        product_id = str(item.get("id") or item.get("slug") or base_name)
+        now = datetime.now().isoformat()
+
+        def sku_status(sku: Dict) -> str:
+            stock = ProductScraper._number_from_value(sku.get("auto_stock_available"))
+            sold_out = item.get("is_sold_out")
+            stock_status = str(sku.get("stock_status") or item.get("stock_status") or "").strip().lower()
+            if sold_out is True or stock_status == "out_of_stock" or stock == 0:
+                return "out-stock"
+            if stock is not None and stock <= 5:
+                return "low"
+            return "in-stock"
+
+        products = []
+        skus = item.get("skus") if isinstance(item.get("skus"), list) else []
+        if skus:
+            for sku_index, sku in enumerate(skus):
+                if not isinstance(sku, dict):
+                    continue
+                spec_values = sku.get("spec_values") or {}
+                spec_name = ProductScraper._clean_text(
+                    spec_values.get("zh-CN") or spec_values.get("zh-TW") or spec_values.get("en-US") or sku.get("sku_code") or ""
+                )
+                name = ProductScraper._clean_text(f"{base_name} {spec_name}") if spec_name else base_name
+                source_product_id = str(sku.get("id") or sku.get("sku_code") or f"{product_id}_{sku_index}")
+                price = round(float(sku.get("price_amount") or item.get("price_amount") or 0), 2)
+                products.append({
+                    "id": f"{url}_{source_product_id}",
+                    "sourceProductId": source_product_id,
+                    "name": name,
+                    "price": price,
+                    "status": sku_status(sku),
+                    "source": url,
+                    "updateTime": now,
+                })
+            return products
+
+        stock_status = str(item.get("stock_status") or "").strip().lower()
+        stock = ProductScraper._number_from_value(item.get("auto_stock_available"))
+        if item.get("is_sold_out") is True or stock_status == "out_of_stock" or stock == 0:
+            status = "out-stock"
+        elif stock is not None and stock <= 5:
+            status = "low"
+        else:
+            status = "in-stock"
+        return [{
+            "id": f"{url}_{product_id}",
+            "sourceProductId": product_id,
+            "name": base_name,
+            "price": round(float(item.get("price_amount") or 0), 2),
+            "status": status,
+            "source": url,
+            "updateTime": now,
+        }]
 
     @staticmethod
     def _fetch(url: str) -> str:

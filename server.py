@@ -499,8 +499,6 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.send_json({"ok": False, "error": ex.message}, ex.status)
         if path in {"/", "/index.html"}:
             return self.send_html("index.html")
-        if path == "/settings.html":
-            return self.send_html("settings.html")
         if path == "/api/data":
             return self.send_json(response_data())
         if path == "/api/logs":

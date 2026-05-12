@@ -1,5 +1,8 @@
 const PAGE_SIZE = 15;
 const APP_TOKEN = document.querySelector('meta[name="app-token"]')?.content || '';
+const ALL_SOURCES_LABEL = '\u5168\u90e8\u6765\u6e90';
+const PRODUCT_STOCK_FILTERS = ['','available','in_stock','low_stock','out_of_stock'];
+const PRODUCT_UPDATE_TIME_FILTERS = ['','today','3days','7days','30days'];
 let state = {
     sources: [],
     products: [],
@@ -23,6 +26,7 @@ let autoRefreshNextAt = 0;
 let settingsFingerprint = '';
 let activeRefreshSilent = false;
 let latestRefreshTask = null;
+let productFiltersSyncToken = 0;
 const activeAlertKeys = new Set(JSON.parse(localStorage.getItem('price-alert-active') || '[]'));
 localStorage.removeItem('price-alert-notified');
 
@@ -53,6 +57,105 @@ function randomizeAutoRefreshDelay(minutes) {
     const baseMs = Math.max(1, Number(minutes || 0)) * 60000;
     const factor = 0.7 + Math.random() * 0.6;
     return Math.max(60000, Math.round(baseMs * factor));
+}
+function normalizeStoredFilterNumber(value) {
+    const text = String(value ?? '').trim();
+    if (!text) return '';
+    const number = Number(text);
+    return Number.isFinite(number) && number >= 0 ? String(number) : '';
+}
+
+function normalizeStoredSortField(value) {
+    return String(value || '') === 'displayPrice' ? 'displayPrice' : '';
+}
+
+function normalizeStoredSortOrder(value) {
+    const order = String(value || '');
+    return order === 'asc' || order === 'desc' ? order : '';
+}
+
+function normalizeStoredProductFilters(filters={}) {
+    const sortField = normalizeStoredSortField(filters.sortField);
+    const sortOrder = normalizeStoredSortOrder(filters.sortOrder);
+    return {
+        source: String(filters.source || '').trim(),
+        stock: PRODUCT_STOCK_FILTERS.includes(String(filters.stock || '')) ? String(filters.stock || '') : '',
+        updateTime: PRODUCT_UPDATE_TIME_FILTERS.includes(String(filters.updateTime || '')) ? String(filters.updateTime || '') : '',
+        min: normalizeStoredFilterNumber(filters.min),
+        max: normalizeStoredFilterNumber(filters.max),
+        keyword: String(filters.keyword || '').trim(),
+        priceDisplayMode: normalizeAlertPriceMode(filters.priceDisplayMode || 'price'),
+        sortField,
+        sortOrder: sortField ? sortOrder : '',
+    };
+}
+
+function readProductFiltersFromForm() {
+    return normalizeStoredProductFilters({
+        source: document.getElementById('f-source')?.value || state.selectedSourceId || '',
+        stock: document.getElementById('f-stock')?.value || '',
+        updateTime: document.getElementById('f-update-time')?.value || '',
+        min: document.getElementById('f-price-min')?.value || '',
+        max: document.getElementById('f-price-max')?.value || '',
+        keyword: document.getElementById('f-keyword')?.value || '',
+        priceDisplayMode: state.priceDisplayMode,
+        sortField: state.sortField,
+        sortOrder: state.sortOrder,
+    });
+}
+
+function shouldRememberProductFilters() {
+    return state.settings?.rememberProductFiltersEnabled !== false;
+}
+
+function clearProductFiltersPersistence() {
+    if (!state.settings) return;
+    state.settings.storedProductFilters = normalizeStoredProductFilters({});
+}
+
+async function persistProductFilters() {
+    if (!shouldRememberProductFilters()) {
+        clearProductFiltersPersistence();
+        return;
+    }
+    if (!state.settings) return;
+    const nextFilters = readProductFiltersFromForm();
+    const previousFilters = normalizeStoredProductFilters(state.settings.storedProductFilters || {});
+    if (JSON.stringify(previousFilters) === JSON.stringify(nextFilters)) return;
+    state.settings.storedProductFilters = nextFilters;
+    const requestToken = ++productFiltersSyncToken;
+    try {
+        const settings = { ...state.settings, storedProductFilters: nextFilters };
+        const res = await api('/api/settings', { method: 'POST', body: { settings } });
+        if (requestToken !== productFiltersSyncToken) return;
+        applyData(res.data || { settings: res.settings }, { checkAlerts: false });
+    } catch {}
+}
+
+function restoreProductFilters() {
+    if (!shouldRememberProductFilters()) {
+        clearProductFiltersPersistence();
+        return;
+    }
+    try {
+        const filters = normalizeStoredProductFilters(state.settings?.storedProductFilters || {});
+        state.selectedSourceId = filters.source || null;
+        state.priceDisplayMode = normalizeAlertPriceMode(filters.priceDisplayMode || 'price');
+        state.sortField = filters.sortField;
+        state.sortOrder = filters.sortOrder;
+        const stock = document.getElementById('f-stock');
+        const updateTime = document.getElementById('f-update-time');
+        const min = document.getElementById('f-price-min');
+        const max = document.getElementById('f-price-max');
+        const keyword = document.getElementById('f-keyword');
+        if (stock) stock.value = filters.stock;
+        if (updateTime) updateTime.value = filters.updateTime;
+        if (min) min.value = filters.min;
+        if (max) max.value = filters.max;
+        if (keyword) keyword.value = filters.keyword;
+    } catch {
+        clearProductFiltersPersistence();
+    }
 }
 async function handleImportFile(input) {
     const file = input.files && input.files[0];
@@ -92,14 +195,12 @@ function authPath(path) {
     return `${path}${joiner}token=${encodeURIComponent(APP_TOKEN)}`;
 }
 
-function openSettingsPage() {
-    showModal('settings');
-}
-
 function normalizeSettings(settings={}) {
     const interval = Math.max(0, Math.min(1440, parseInt(settings.autoRefreshMinutes || 0, 10) || 0));
     const concurrency = Math.max(1, Math.min(32, parseInt(settings.refreshConcurrency || 8, 10) || 8));
     const desktopAlertEnabled = settings.desktopAlertEnabled !== false;
+    const rememberProductFiltersEnabled = settings.rememberProductFiltersEnabled !== false;
+    const storedProductFilters = normalizeStoredProductFilters(settings.storedProductFilters || {});
     const randomizeRefreshInterval = settings.randomizeRefreshInterval !== false;
     const batchRefreshEnabled = settings.batchRefreshEnabled !== false;
     const failureBackoffEnabled = settings.failureBackoffEnabled !== false;
@@ -109,6 +210,7 @@ function normalizeSettings(settings={}) {
             id: String(alert.id || `alert-${Date.now()}-${index}`),
             keyword: String(alert.keyword || '').trim(),
             targetPrice: Number(alert.targetPrice || 0),
+            priceMode: normalizeAlertPriceMode(alert.priceMode || 'price'),
             stockStatus: normalizeAlertStockStatus(alert.stockStatus || 'any'),
             enabled: alert.enabled !== false,
         }))
@@ -118,6 +220,8 @@ function normalizeSettings(settings={}) {
         autoRefreshMinutes: interval,
         refreshConcurrency: concurrency,
         desktopAlertEnabled,
+        rememberProductFiltersEnabled,
+        storedProductFilters,
         randomizeRefreshInterval,
         batchRefreshEnabled,
         failureBackoffEnabled,
@@ -131,6 +235,11 @@ function normalizeAlertStockStatus(status='any') {
     return ['any','available','in_stock','low_stock','out_of_stock'].includes(value) ? value : 'any';
 }
 
+function normalizeAlertPriceMode(mode='price') {
+    const value = String(mode || 'price');
+    return ['price','unitPrice'].includes(value) ? value : 'price';
+}
+
 function alertStockLabel(status='any') {
     return {
         any: '任意',
@@ -139,6 +248,10 @@ function alertStockLabel(status='any') {
         low_stock: '库存低',
         out_of_stock: '缺货',
     }[normalizeAlertStockStatus(status)] || '任意';
+}
+
+function alertPriceModeLabel(mode='price') {
+    return normalizeAlertPriceMode(mode) === 'unitPrice' ? '单价' : '标价';
 }
 
 function applyData(data, options={}) {
@@ -151,6 +264,9 @@ function applyData(data, options={}) {
     if (nextSettings !== previousSettings || nextSettings !== settingsFingerprint) {
         settingsFingerprint = nextSettings;
         configureAutoRefresh();
+    }
+    if (!shouldRememberProductFilters()) {
+        clearProductFiltersPersistence();
     }
     if (options.checkAlerts !== false) {
         checkPriceAlerts({ force: options.forceAlerts === true });
@@ -170,8 +286,6 @@ async function loadData() {
     }
 }
 
-function saveData() {}
-
 function toast(msg, type='info') {
     const c = document.getElementById('toast-container');
     const icons = { success:'fa-circle-check', error:'fa-circle-xmark', warning:'fa-triangle-exclamation', info:'fa-circle-info' };
@@ -186,15 +300,20 @@ function alertRuleRow(alert={}) {
     const id = escapeHtml(alert.id || '');
     const keyword = escapeHtml(alert.keyword || '');
     const targetPrice = alert.targetPrice ? String(alert.targetPrice) : '';
+    const priceMode = normalizeAlertPriceMode(alert.priceMode || 'price');
     const stockStatus = normalizeAlertStockStatus(alert.stockStatus || 'any');
     const checked = alert.enabled !== false ? 'checked' : '';
+    const priceModeOptions = ['price','unitPrice']
+        .map(value => `<option value="${value}" ${value === priceMode ? 'selected' : ''}>${alertPriceModeLabel(value)}</option>`)
+        .join('');
     const stockOptions = ['any','available','in_stock','low_stock','out_of_stock']
         .map(value => `<option value="${value}" ${value === stockStatus ? 'selected' : ''}>${alertStockLabel(value)}</option>`)
         .join('');
     return `
-        <div class="alert-rule-row settings-alert-row grid grid-cols-[1.3fr_0.9fr_0.9fr_56px_44px] gap-2 items-center" data-alert-id="${id}">
+        <div class="alert-rule-row settings-alert-row" data-alert-id="${id}">
             <input class="input alert-keyword" placeholder="关键词" value="${keyword}">
             <input class="input alert-price" type="number" min="0" step="0.01" placeholder="预期价格" value="${escapeHtml(targetPrice)}">
+            <select class="input alert-price-mode">${priceModeOptions}</select>
             <select class="input alert-stock">${stockOptions}</select>
             <label class="settings-alert-check" title="启用提醒">
                 <input class="alert-enabled" type="checkbox" ${checked}>
@@ -219,6 +338,7 @@ function readSettingsForm() {
     const interval = parseInt(document.getElementById('settings-refresh-minutes')?.value || '0', 10) || 0;
     const concurrency = parseInt(document.getElementById('settings-refresh-concurrency')?.value || '8', 10) || 8;
     const desktopAlertEnabled = document.getElementById('settings-desktop-alert-enabled')?.checked !== false;
+    const rememberProductFiltersEnabled = document.getElementById('settings-remember-product-filters-enabled')?.checked !== false;
     const randomizeRefreshInterval = document.getElementById('settings-randomize-refresh-interval')?.checked !== false;
     const batchRefreshEnabled = document.getElementById('settings-batch-refresh-enabled')?.checked !== false;
     const failureBackoffEnabled = document.getElementById('settings-failure-backoff-enabled')?.checked !== false;
@@ -226,12 +346,14 @@ function readSettingsForm() {
     const priceAlerts = [...document.querySelectorAll('.alert-rule-row')].map((row, index) => {
         const keyword = row.querySelector('.alert-keyword')?.value.trim() || '';
         const targetPrice = parseFloat(row.querySelector('.alert-price')?.value || '0') || 0;
+        const priceMode = normalizeAlertPriceMode(row.querySelector('.alert-price-mode')?.value || 'price');
         const stockStatus = normalizeAlertStockStatus(row.querySelector('.alert-stock')?.value || 'any');
         const enabled = row.querySelector('.alert-enabled')?.checked !== false;
         return {
             id: row.dataset.alertId || `alert-${Date.now()}-${index}`,
             keyword,
             targetPrice,
+            priceMode,
             stockStatus,
             enabled,
         };
@@ -240,6 +362,8 @@ function readSettingsForm() {
         autoRefreshMinutes: interval,
         refreshConcurrency: concurrency,
         desktopAlertEnabled,
+        rememberProductFiltersEnabled,
+        storedProductFilters: rememberProductFiltersEnabled ? state.settings?.storedProductFilters || {} : {},
         randomizeRefreshInterval,
         batchRefreshEnabled,
         failureBackoffEnabled,
@@ -321,74 +445,91 @@ function showModal(type, data) {
             ? settings.priceAlerts.map(alert => alertRuleRow(alert)).join('')
             : alertRuleRow({ enabled: true });
         html = `
-            <div class="settings-modal">
-            <div class="flex items-center justify-between mb-6">
-                <h3 class="text-[18px] font-bold text-txt">设置</h3>
-                <button onclick="hideModal()" class="settings-modal-close" type="button"><i class="fa-solid fa-xmark"></i></button>
-            </div>
-            <div class="space-y-5">
-                <div>
-                    <label class="block text-[13px] font-medium text-txtSec mb-3">自动刷新间隔</label>
-                    <div class="flex items-center gap-2.5 flex-wrap">
-                        <input id="settings-refresh-minutes" class="input settings-number-input" type="number" min="0" max="1440" step="1" value="${settings.autoRefreshMinutes}">
-                        <span class="text-[13px] text-txtDim">分钟，填 0 表示关闭</span>
+            <div class="settings-modal settings-modal-split">
+                <div class="settings-modal-header">
+                    <div>
+                        <h3 class="settings-modal-title">设置</h3>
+                        <p class="settings-modal-subtitle">左侧管理刷新策略，右侧管理提醒方式与关键价格提醒。</p>
+                    </div>
+                    <button onclick="hideModal()" class="settings-modal-close" type="button" aria-label="关闭设置">
+                        <i class="fa-solid fa-xmark"></i>
+                    </button>
+                </div>
+                <div class="settings-columns">
+                    <div class="settings-pane">
+                        <section class="settings-panel">
+                            <h4 class="settings-panel-title">刷新设置</h4>
+                            <div class="settings-field-grid">
+                                <div class="settings-field-card">
+                                    <label class="settings-field-label" for="settings-refresh-minutes">自动刷新间隔</label>
+                                    <input id="settings-refresh-minutes" class="input settings-number-input" type="number" min="0" max="1440" step="1" value="${settings.autoRefreshMinutes}">
+                                    <p class="settings-field-help">单位分钟，填 0 表示关闭自动刷新。</p>
+                                </div>
+                                <div class="settings-field-card">
+                                    <label class="settings-field-label" for="settings-refresh-concurrency">批量刷新并发数</label>
+                                    <input id="settings-refresh-concurrency" class="input settings-number-input" type="number" min="1" max="32" step="1" value="${settings.refreshConcurrency}">
+                                    <p class="settings-field-help">建议 4-12，过高更容易触发站点限制。</p>
+                                </div>
+                            </div>
+                        </section>
+                        <section class="settings-panel">
+                            <h4 class="settings-panel-title">刷新策略</h4>
+                            <div class="settings-toggle-list settings-toggle-list-compact">
+                                <label class="settings-switch-row settings-switch-row-compact">
+                                    <span>随机化刷新间隔</span>
+                                    <input id="settings-randomize-refresh-interval" type="checkbox" ${settings.randomizeRefreshInterval !== false ? 'checked' : ''}>
+                                </label>
+                                <label class="settings-switch-row settings-switch-row-compact">
+                                    <span>分批轮询</span>
+                                    <input id="settings-batch-refresh-enabled" type="checkbox" ${settings.batchRefreshEnabled !== false ? 'checked' : ''}>
+                                </label>
+                                <label class="settings-switch-row settings-switch-row-compact">
+                                    <span>失败后指数退避</span>
+                                    <input id="settings-failure-backoff-enabled" type="checkbox" ${settings.failureBackoffEnabled !== false ? 'checked' : ''}>
+                                </label>
+                                <label class="settings-switch-row settings-switch-row-compact">
+                                    <span>命中验证后暂停来源</span>
+                                    <input id="settings-pause-on-verification-enabled" type="checkbox" ${settings.pauseOnVerificationEnabled !== false ? 'checked' : ''}>
+                                </label>
+                            </div>
+                        </section>
+                    </div>
+                    <div class="settings-pane">
+                        <section class="settings-panel">
+                            <h4 class="settings-panel-title">保存筛选</h4>
+                            <div class="settings-toggle-list settings-toggle-list-compact">
+                                <label class="settings-switch-row settings-switch-row-compact">
+                                    <span>记住商品筛选和价格显示</span>
+                                    <input id="settings-remember-product-filters-enabled" type="checkbox" ${settings.rememberProductFiltersEnabled !== false ? 'checked' : ''}>
+                                </label>
+                            </div>
+                        </section>
+                        <section class="settings-panel settings-panel-fill">
+                            <div class="flex items-center justify-between mb-3">
+                                <h4 class="settings-panel-title !mb-0">关键词价格提醒</h4>
+                                <button class="btn btn-ghost btn-sm settings-add-btn" type="button" onclick="addAlertRuleRow()">
+                                    <i class="fa-solid fa-plus text-[10px]"></i>添加
+                                </button>
+                            </div>
+                            <div class="settings-toggle-list settings-toggle-list-compact mb-3">
+                                <label class="settings-switch-row settings-switch-row-compact">
+                                    <span>桌面右下角提醒</span>
+                                    <input id="settings-desktop-alert-enabled" type="checkbox" ${settings.desktopAlertEnabled !== false ? 'checked' : ''}>
+                                </label>
+                            </div>
+                            <div class="settings-alert-head">
+                                <span>关键词</span><span>预期价格</span><span>比较</span><span>库存状态</span><span class="text-center">启用</span><span></span>
+                            </div>
+                            <div id="settings-alert-list" class="space-y-2 settings-alert-list-compact">${alertRows}</div>
+                            <p class="settings-alert-note">刷新后商品名称或来源名称包含关键词，按所选标价或单价小于等于预期价格，且库存状态匹配时会提醒；同一规则和商品只提醒一次。</p>
+                        </section>
                     </div>
                 </div>
-                <div>
-                    <label class="block text-[13px] font-medium text-txtSec mb-3">批量刷新并发数</label>
-                    <div class="flex items-center gap-2.5 flex-wrap">
-                        <input id="settings-refresh-concurrency" class="input settings-number-input" type="number" min="1" max="32" step="1" value="${settings.refreshConcurrency}">
-                        <span class="text-[13px] text-txtDim">建议 4-12，过高可能触发站点限流</span>
-                    </div>
+                <div class="settings-actions">
+                    <button class="btn btn-ghost settings-footer-btn" type="button" onclick="hideModal()">取消</button>
+                    <button class="btn btn-primary settings-footer-btn" type="button" onclick="saveSettings()">保存设置</button>
                 </div>
-                <div>
-                    <label class="block text-[13px] font-medium text-txtSec mb-3">提醒方式</label>
-                    <div class="settings-toggle-list">
-                        <label class="settings-switch-row">
-                            <span>桌面右下角提醒</span>
-                            <input id="settings-desktop-alert-enabled" type="checkbox" ${settings.desktopAlertEnabled !== false ? 'checked' : ''}>
-                        </label>
-                    </div>
-                </div>
-                <div>
-                    <label class="block text-[13px] font-medium text-txtSec mb-3">刷新策略</label>
-                    <div class="settings-toggle-list">
-                        <label class="settings-switch-row">
-                            <span>随机化刷新间隔</span>
-                            <input id="settings-randomize-refresh-interval" type="checkbox" ${settings.randomizeRefreshInterval !== false ? 'checked' : ''}>
-                        </label>
-                        <label class="settings-switch-row">
-                            <span>分批轮询</span>
-                            <input id="settings-batch-refresh-enabled" type="checkbox" ${settings.batchRefreshEnabled !== false ? 'checked' : ''}>
-                        </label>
-                        <label class="settings-switch-row">
-                            <span>失败后指数退避</span>
-                            <input id="settings-failure-backoff-enabled" type="checkbox" ${settings.failureBackoffEnabled !== false ? 'checked' : ''}>
-                        </label>
-                        <label class="settings-switch-row">
-                            <span>命中验证后暂停来源</span>
-                            <input id="settings-pause-on-verification-enabled" type="checkbox" ${settings.pauseOnVerificationEnabled !== false ? 'checked' : ''}>
-                        </label>
-                    </div>
-                </div>
-                <div>
-                    <div class="flex items-center justify-between mb-3">
-                        <label class="block text-[13px] font-medium text-txtSec">关键词价格提醒</label>
-                        <button class="btn btn-ghost btn-sm settings-add-btn" type="button" onclick="addAlertRuleRow()"><i class="fa-solid fa-plus text-[10px]"></i>添加</button>
-                    </div>
-                    <div class="grid grid-cols-[1.3fr_0.9fr_0.9fr_56px_44px] gap-2 text-[12px] text-txtDim mb-2 px-1 settings-alert-head">
-                        <span>关键词</span><span>预期价格</span><span>库存状态</span><span class="text-center">启用</span><span></span>
-                    </div>
-                    <div id="settings-alert-list" class="space-y-2">${alertRows}</div>
-                    <p class="text-[12px] leading-6 text-txtDim mt-4">刷新后商品名称或来源名称包含关键词，价格小于等于预期价格，且库存状态匹配时会提醒；同一规则和商品只提醒一次。</p>
-                </div>
-            </div>
-            <div class="flex justify-end gap-3 pt-6">
-                <button class="btn btn-ghost settings-footer-btn" type="button" onclick="hideModal()">取消</button>
-                <button class="btn btn-primary settings-footer-btn" type="button" onclick="saveSettings()">保存设置</button>
-            </div>
-            </div>`;
-    } else if (type === 'delete-confirm') {
+            </div>`;    } else if (type === 'delete-confirm') {
         html = `
             <div class="flex items-center gap-3 mb-4 text-danger"><i class="fa-solid fa-triangle-exclamation text-2xl"></i><h3 class="text-xl font-bold">确认删除</h3></div>
             <p class="text-txtSec mb-2">确定要删除「${escapeHtml(data.name)}」吗？</p>
@@ -598,6 +739,7 @@ function toggleProductSort(field) {
         state.sortOrder = 'asc';
     }
     state.productPage = 1;
+    persistProductFilters();
     renderProductTable();
 }
 
@@ -605,6 +747,7 @@ function setPriceDisplayMode(mode) {
     if (!['price', 'unitPrice'].includes(mode) || state.priceDisplayMode === mode) return;
     state.priceDisplayMode = mode;
     state.productPage = 1;
+    persistProductFilters();
     renderProductTable();
 }
 
@@ -672,10 +815,48 @@ function setSourceFilter(f) {
     renderSourceTabs();
     renderSourceList();
 }
-function selectSource(id) { state.selectedSourceId = state.selectedSourceId === id ? null : id; document.getElementById('f-source').value = state.selectedSourceId || ''; state.productPage = 1; renderSourceList(); renderProductTable(); }
-function onProductFilterChange() { state.productPage = 1; state.selectedSourceId = document.getElementById('f-source').value || null; renderSourceList(); renderProductTable(); }
-function resetProductFilters() { ['f-source','f-stock','f-update-time','f-price-min','f-price-max','f-keyword'].forEach(id=>document.getElementById(id).value=''); state.selectedSourceId = null; state.sortField = ''; state.sortOrder = ''; state.productPage = 1; renderSourceList(); renderProductTable(); }
 function goPage(n) { const totalPages = Math.max(1, Math.ceil(getFilteredProducts().length / PAGE_SIZE)); if (n < 1 || n > totalPages) return; state.productPage = n; renderProductTable(); document.getElementById('product-table-wrap').scrollTop = 0; }
+
+function renderSourceDropdown() {
+    const sel = document.getElementById('f-source');
+    const hasSelectedSource = state.selectedSourceId && state.sources.some(s => s.id === state.selectedSourceId);
+    const previousSelectedSourceId = state.selectedSourceId;
+    const selectedSourceId = hasSelectedSource ? state.selectedSourceId : null;
+    state.selectedSourceId = selectedSourceId;
+    sel.innerHTML = `<option value="">${ALL_SOURCES_LABEL}</option>` + state.sources.map(s => `<option value="${s.id}" ${s.id===selectedSourceId?'selected':''}>${escapeHtml(s.name)}</option>`).join('');
+    sel.value = selectedSourceId || '';
+    if (previousSelectedSourceId !== state.selectedSourceId) {
+        persistProductFilters();
+    }
+}
+
+function selectSource(id) {
+    state.selectedSourceId = state.selectedSourceId === id ? null : id;
+    document.getElementById('f-source').value = state.selectedSourceId || '';
+    state.productPage = 1;
+    persistProductFilters();
+    renderSourceList();
+    renderProductTable();
+}
+
+function onProductFilterChange() {
+    state.productPage = 1;
+    state.selectedSourceId = document.getElementById('f-source').value || null;
+    persistProductFilters();
+    renderSourceList();
+    renderProductTable();
+}
+
+function resetProductFilters() {
+    ['f-source','f-stock','f-update-time','f-price-min','f-price-max','f-keyword'].forEach(id => document.getElementById(id).value = '');
+    state.selectedSourceId = null;
+    state.sortField = '';
+    state.sortOrder = '';
+    state.productPage = 1;
+    persistProductFilters();
+    renderSourceList();
+    renderProductTable();
+}
 
 async function submitAdd() {
     const name = document.getElementById('modal-name').value.trim();
@@ -772,18 +953,28 @@ function persistActiveAlertKeys() {
     localStorage.setItem('price-alert-active', JSON.stringify(values));
 }
 
-function alertKeywordKey(alert) {
-    return `keyword:${String(alert.keyword || '').trim().toLowerCase()}`;
+function getAlertComparePrice(alert, product) {
+    return normalizeAlertPriceMode(alert.priceMode || 'price') === 'unitPrice'
+        ? getUnitPrice(product)
+        : Number(product?.price || 0);
+}
+
+function alertInstanceKey(alert, product) {
+    const alertId = String(alert.id || `${alert.keyword}|${alert.targetPrice}|${alert.priceMode || 'price'}`).trim().toLowerCase();
+    const productId = String(product.id || `${product.sourceUrl || product.source || ''}|${product.name || ''}|${product.price || 0}`).trim().toLowerCase();
+    return `${alertId}::${productId}`;
 }
 
 function notifyPriceAlert(alert, products) {
-    const matchedProducts = [...products].sort((a,b) => Number(a.price || 0) - Number(b.price || 0));
+    const matchedProducts = [...products].sort((a,b) => getAlertComparePrice(alert, a) - getAlertComparePrice(alert, b));
     const product = matchedProducts[0];
     if (!product) return;
     const title = '价格提醒';
     const countText = matchedProducts.length > 1 ? `等 ${matchedProducts.length} 个商品` : '';
-    const body = `${product.name}${countText} 已到 ${formatPrice(product.price)}，目标 ${formatPrice(alert.targetPrice)}，库存：${stockLabel(product.stockStatus)}`;
-    toast(`${alert.keyword} 到价：${product.name}${countText} ${formatPrice(product.price)}`, 'warning');
+    const compareLabel = alertPriceModeLabel(alert.priceMode || 'price');
+    const currentPrice = getAlertComparePrice(alert, product);
+    const body = `${product.name}${countText} ${compareLabel}已到 ${formatPrice(currentPrice)}，目标 ${formatPrice(alert.targetPrice)}，库存：${stockLabel(product.stockStatus)}`;
+    toast(`${alert.keyword} 到价：${product.name}${countText} ${compareLabel} ${formatPrice(currentPrice)}`, 'warning');
     if (state.settings.desktopAlertEnabled !== false) {
         api('/api/notify', {method:'POST', body:{title, message: body}}).catch(() => {});
         if (!('Notification' in window)) return;
@@ -805,7 +996,6 @@ function alertMatchesStock(alert, product) {
 }
 
 function checkPriceAlerts(options={}) {
-    const force = options.force === true;
     const alerts = state.settings?.priceAlerts || [];
     if (!alerts.length || !state.products.length) {
         activeAlertKeys.clear();
@@ -813,30 +1003,30 @@ function checkPriceAlerts(options={}) {
         return;
     }
     const currentlyMatchedKeys = new Set();
-    const notifiedThisCheck = new Set();
     for (const alert of alerts) {
         if (!alert.enabled || !alert.keyword || !(Number(alert.targetPrice) > 0)) continue;
-        const key = alertKeywordKey(alert);
         const keyword = alert.keyword.toLowerCase();
         const matches = [];
+        const newMatches = [];
         for (const product of state.products) {
             const haystack = `${product.name || ''} ${product.sourceName || ''}`.toLowerCase();
             if (!haystack.includes(keyword)) continue;
-            if (Number(product.price || 0) > Number(alert.targetPrice)) continue;
+            if (getAlertComparePrice(alert, product) > Number(alert.targetPrice)) continue;
             if (!alertMatchesStock(alert, product)) continue;
             matches.push(product);
-        }
-        if (matches.length > 0) {
-            currentlyMatchedKeys.add(key);
-            if (!notifiedThisCheck.has(key) && (force || !activeAlertKeys.has(key))) {
-                activeAlertKeys.add(key);
-                notifiedThisCheck.add(key);
-                notifyPriceAlert(alert, matches);
+            const matchKey = alertInstanceKey(alert, product);
+            currentlyMatchedKeys.add(matchKey);
+            if (!activeAlertKeys.has(matchKey)) {
+                newMatches.push(product);
             }
         }
+        if (newMatches.length > 0) {
+            notifyPriceAlert(alert, newMatches);
+        }
     }
-    for (const key of [...activeAlertKeys]) {
-        if (!currentlyMatchedKeys.has(key)) activeAlertKeys.delete(key);
+    activeAlertKeys.clear();
+    for (const key of currentlyMatchedKeys) {
+        activeAlertKeys.add(key);
     }
     persistActiveAlertKeys();
 }
@@ -845,7 +1035,7 @@ async function refreshSource(id) {
     const source = state.sources.find(s => s.id === id);
     if (!source || source.status === 'refreshing') return;
     source.status = 'refreshing'; source.failReason = ''; render();
-    try { const res = await api('/api/refresh', {method:'POST', body:{id}}); applyData(res.data, {forceAlerts:true}); render(); toast(res.ok ? `「${source.name}」刷新成功` : `「${source.name}」刷新失败`, res.ok ? 'success' : 'error'); }
+    try { const res = await api('/api/refresh', {method:'POST', body:{id}}); applyData(res.data); render(); toast(res.ok ? `「${source.name}」刷新成功` : `「${source.name}」刷新失败`, res.ok ? 'success' : 'error'); }
     catch(e) { toast(e.message,'error'); await init(); }
 }
 
@@ -868,7 +1058,7 @@ async function pollRefreshTask(taskId) {
         const task = res.task;
         latestRefreshTask = task || null;
         const running = task && task.status === 'running';
-        applyData(res.data, {checkAlerts: !running, forceAlerts: !running && !activeRefreshSilent});
+        applyData(res.data, {checkAlerts: !running});
         render();
         if (task && task.status === 'running') {
             activeRefreshTaskId = task.id;
@@ -902,7 +1092,7 @@ async function refreshAll(silent=false) {
         latestRefreshTask = task || null;
         const running = task && task.status === 'running';
         const hasRefreshWork = task && Number(task.total || 0) > 0;
-        applyData(res.data, {checkAlerts: hasRefreshWork && !running, forceAlerts: hasRefreshWork && !running && !silent});
+        applyData(res.data, {checkAlerts: hasRefreshWork && !running});
         render();
         if (!task || task.total === 0) {
             latestRefreshTask = null;
@@ -960,5 +1150,9 @@ async function exportSources() {
 async function clearLogs() { try { const res = await api('/api/logs/clear', {method:'POST', body:{}}); applyData(res.data); showModal('logs'); toast('日志已清空','success'); } catch(e) { toast(e.message,'error'); } }
 
 document.addEventListener('keydown', e => { if (e.key === 'Escape') hideModal(); if ((e.ctrlKey||e.metaKey) && e.key === 'n') { e.preventDefault(); showModal('add'); } });
-async function init() { await loadData(); render(); }
+async function init() {
+    await loadData();
+    restoreProductFilters();
+    render();
+}
 init();

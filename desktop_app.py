@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """Desktop window wrapper for the local web frontend."""
 
@@ -21,14 +21,14 @@ class ExclusiveThreadingHTTPServer(ThreadingHTTPServer):
         super().server_bind()
 
 
-def create_server(start: int = 8000, end: int = 8099) -> tuple[ThreadingHTTPServer, int]:
+def create_server(start: int = 8300, end: int = 8399) -> tuple[ThreadingHTTPServer, int]:
     for port in range(start, end + 1):
         try:
             server = ExclusiveThreadingHTTPServer((HOST, port), Handler)
         except OSError:
             continue
         return server, port
-    raise RuntimeError("未找到可用端口，请关闭占用 8000-8099 的程序后重试")
+    raise RuntimeError("鏈壘鍒板彲鐢ㄧ鍙ｏ紝璇峰叧闂崰鐢?8300-8399 鐨勭▼搴忓悗閲嶈瘯")
 
 
 def main():

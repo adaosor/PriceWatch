@@ -1,9 +1,212 @@
 {
-  "urls": [],
-  "products": [],
+  "urls": [
+    {
+      "url": "https://shop.gpt365.wiki",
+      "name": "",
+      "lastRefreshTime": "2026-05-12T21:39:10.944250",
+      "refreshStatus": "success",
+      "lastError": "",
+      "lastScrapeStrategy": "getacc_shop",
+      "refreshFailCount": 0,
+      "pauseUntil": "",
+      "pauseReason": ""
+    },
+    {
+      "url": "https://shop.aitonse.com",
+      "name": "",
+      "lastRefreshTime": "2026-05-12T21:39:09.712707",
+      "refreshStatus": "success",
+      "lastError": "",
+      "lastScrapeStrategy": "dujiao_next",
+      "refreshFailCount": 0,
+      "pauseUntil": "",
+      "pauseReason": ""
+    }
+  ],
+  "products": [
+    {
+      "id": "https://shop.aitonse.com/_5",
+      "sourceProductId": "5",
+      "name": "Plus josn 卡密印尼老哥1号牌（无质保） 🥉 1个起 ┃ 6.9 / 个",
+      "price": 6.9,
+      "status": "in-stock",
+      "source": "https://shop.aitonse.com",
+      "updateTime": "2026-05-12T21:37:32.304674"
+    },
+    {
+      "id": "https://shop.aitonse.com/_7",
+      "sourceProductId": "7",
+      "name": "Plus josn 卡密印尼老哥1号牌（无质保） 🥈 5个起 ┃ 6.6 / 个",
+      "price": 33.0,
+      "status": "low",
+      "source": "https://shop.aitonse.com",
+      "updateTime": "2026-05-12T21:37:32.304674"
+    },
+    {
+      "id": "https://shop.aitonse.com/_8",
+      "sourceProductId": "8",
+      "name": "Plus josn 卡密印尼老哥1号牌（无质保） 🥇 10个起 ┃ 6.4/ 个",
+      "price": 64.0,
+      "status": "out-stock",
+      "source": "https://shop.aitonse.com",
+      "updateTime": "2026-05-12T21:37:32.304674"
+    },
+    {
+      "id": "https://shop.aitonse.com/_9",
+      "sourceProductId": "9",
+      "name": "Plus josn 卡密印尼老哥1号牌（无质保） 🏆 50个起 ┃ 6 / 个",
+      "price": 300.0,
+      "status": "out-stock",
+      "source": "https://shop.aitonse.com",
+      "updateTime": "2026-05-12T21:37:32.304674"
+    },
+    {
+      "id": "https://shop.aitonse.com/_14",
+      "sourceProductId": "14",
+      "name": "Plus 成品号 印尼老哥2号牌（无质保） 🥉 1个起 ┃ 6.9/ 个",
+      "price": 6.9,
+      "status": "out-stock",
+      "source": "https://shop.aitonse.com",
+      "updateTime": "2026-05-12T21:37:32.304732"
+    },
+    {
+      "id": "https://shop.aitonse.com/_15",
+      "sourceProductId": "15",
+      "name": "Plus 成品号 印尼老哥2号牌（无质保） 🥈 5个起 ┃6.6 / 个",
+      "price": 33.0,
+      "status": "out-stock",
+      "source": "https://shop.aitonse.com",
+      "updateTime": "2026-05-12T21:37:32.304732"
+    },
+    {
+      "id": "https://shop.aitonse.com/_16",
+      "sourceProductId": "16",
+      "name": "Plus 成品号 印尼老哥2号牌（无质保） 🥇 10个起 ┃6.4/ 个",
+      "price": 64.0,
+      "status": "out-stock",
+      "source": "https://shop.aitonse.com",
+      "updateTime": "2026-05-12T21:37:32.304732"
+    },
+    {
+      "id": "https://shop.aitonse.com/_17",
+      "sourceProductId": "17",
+      "name": "Plus 成品号 印尼老哥2号牌（无质保） 🏆 50个起 ┃ 6/ 个",
+      "price": 300.0,
+      "status": "out-stock",
+      "source": "https://shop.aitonse.com",
+      "updateTime": "2026-05-12T21:37:32.304732"
+    },
+    {
+      "id": "https://shop.aitonse.com/_35",
+      "sourceProductId": "35",
+      "name": "Plus json 卡密 印尼老哥4号牌（无质保） 🥉 1个起 ┃ 7.9/ 个",
+      "price": 7.9,
+      "status": "out-stock",
+      "source": "https://shop.aitonse.com",
+      "updateTime": "2026-05-12T21:37:32.304756"
+    },
+    {
+      "id": "https://shop.aitonse.com/_36",
+      "sourceProductId": "36",
+      "name": "Plus json 卡密 印尼老哥4号牌（无质保） 🥈 5个起 ┃7.6 / 个",
+      "price": 38.0,
+      "status": "out-stock",
+      "source": "https://shop.aitonse.com",
+      "updateTime": "2026-05-12T21:37:32.304756"
+    },
+    {
+      "id": "https://shop.aitonse.com/_37",
+      "sourceProductId": "37",
+      "name": "Plus json 卡密 印尼老哥4号牌（无质保） 🥇 10个起 ┃7.3/ 个",
+      "price": 73.0,
+      "status": "out-stock",
+      "source": "https://shop.aitonse.com",
+      "updateTime": "2026-05-12T21:37:32.304756"
+    },
+    {
+      "id": "https://shop.aitonse.com/_38",
+      "sourceProductId": "38",
+      "name": "Plus json 卡密 印尼老哥4号牌（无质保） 🏆 50个起 ┃ 7/ 个",
+      "price": 350.0,
+      "status": "out-stock",
+      "source": "https://shop.aitonse.com",
+      "updateTime": "2026-05-12T21:37:32.304756"
+    },
+    {
+      "id": "https://shop.aitonse.com/_2",
+      "sourceProductId": "2",
+      "name": "codex-api 1刀/10刀/100刀不限时 PRO号池 非team free 1刀试用",
+      "price": 1.0,
+      "status": "in-stock",
+      "source": "https://shop.aitonse.com",
+      "updateTime": "2026-05-12T21:37:32.304778"
+    },
+    {
+      "id": "https://shop.aitonse.com/_3",
+      "sourceProductId": "3",
+      "name": "codex-api 1刀/10刀/100刀不限时 PRO号池 非team free 10刀",
+      "price": 10.0,
+      "status": "in-stock",
+      "source": "https://shop.aitonse.com",
+      "updateTime": "2026-05-12T21:37:32.304778"
+    },
+    {
+      "id": "https://shop.aitonse.com/_13",
+      "sourceProductId": "13",
+      "name": "codex-api 1刀/10刀/100刀不限时 PRO号池 非team free 20刀",
+      "price": 20.0,
+      "status": "in-stock",
+      "source": "https://shop.aitonse.com",
+      "updateTime": "2026-05-12T21:37:32.304778"
+    },
+    {
+      "id": "https://shop.aitonse.com/_4",
+      "sourceProductId": "4",
+      "name": "codex-api 1刀/10刀/100刀不限时 PRO号池 非team free 100刀",
+      "price": 100.0,
+      "status": "in-stock",
+      "source": "https://shop.aitonse.com",
+      "updateTime": "2026-05-12T21:37:32.304778"
+    },
+    {
+      "id": "https://shop.gpt365.wiki/_2",
+      "sourceProductId": "2",
+      "name": "Plus成品号(质保首登)",
+      "price": 3.0,
+      "status": "out-stock",
+      "source": "https://shop.gpt365.wiki",
+      "updateTime": "2026-05-12T21:37:33.337209"
+    },
+    {
+      "id": "https://shop.gpt365.wiki/_3",
+      "sourceProductId": "3",
+      "name": "Team子号(自助邀请-无质保)",
+      "price": 3.0,
+      "status": "out-stock",
+      "source": "https://shop.gpt365.wiki",
+      "updateTime": "2026-05-12T21:37:33.337227"
+    }
+  ],
   "settings": {
     "autoRefreshMinutes": 0,
     "refreshConcurrency": 8,
+    "desktopAlertEnabled": true,
+    "rememberProductFiltersEnabled": true,
+    "storedProductFilters": {
+      "source": "",
+      "stock": "",
+      "updateTime": "",
+      "min": "",
+      "max": "",
+      "keyword": "",
+      "priceDisplayMode": "price",
+      "sortField": "",
+      "sortOrder": ""
+    },
+    "randomizeRefreshInterval": true,
+    "batchRefreshEnabled": true,
+    "failureBackoffEnabled": true,
+    "pauseOnVerificationEnabled": true,
     "priceAlerts": []
   }
 }

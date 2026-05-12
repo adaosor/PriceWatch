@@ -11,6 +11,7 @@ import shutil
 import tempfile
 from threading import RLock
 from typing import Callable, Dict, List, Optional
+from urllib.parse import urlsplit, urlunsplit
 
 from models import DATA_FILE
 
@@ -18,6 +19,8 @@ DEFAULT_SETTINGS = {
     "autoRefreshMinutes": 0,
     "refreshConcurrency": 8,
     "desktopAlertEnabled": True,
+    "rememberProductFiltersEnabled": True,
+    "storedProductFilters": {},
     "randomizeRefreshInterval": True,
     "batchRefreshEnabled": True,
     "failureBackoffEnabled": True,
@@ -36,6 +39,9 @@ DEFAULT_URL_ENTRY = {
     "pauseUntil": "",
     "pauseReason": "",
 }
+
+PRODUCT_STOCK_FILTERS = {"", "available", "in_stock", "low_stock", "out_of_stock"}
+PRODUCT_UPDATE_TIME_FILTERS = {"", "today", "3days", "7days", "30days"}
 
 class DataManager:
     """数据持久化管理（JSON存储）"""
@@ -83,7 +89,7 @@ class DataManager:
         seen = set()
         for entry in data["urls"]:
             if isinstance(entry, dict):
-                url = str(entry.get("url", "")).strip()
+                url = self._normalize_url(entry.get("url", ""))
                 name = str(entry.get("name", "")).strip()
                 last_refresh = str(entry.get("lastRefreshTime", "")).strip()
                 status = str(entry.get("refreshStatus", "")).strip() or "idle"
@@ -96,7 +102,7 @@ class DataManager:
                 pause_until = str(entry.get("pauseUntil", "")).strip()
                 pause_reason = str(entry.get("pauseReason", "")).strip()
             else:
-                url = str(entry).strip()
+                url = self._normalize_url(entry)
                 name = ""
                 last_refresh = ""
                 status = "idle"
@@ -123,10 +129,23 @@ class DataManager:
         data["urls"] = normalized_urls
         data["products"] = [product for product in data["products"] if isinstance(product, dict)]
         for product in data["products"]:
+            product["source"] = self._normalize_url(product.get("source", ""))
             if "sourceProductId" not in product:
                 product["sourceProductId"] = self._legacy_source_product_id(product)
         data["settings"] = self._normalize_settings(data.get("settings", {}))
         return data
+
+    def _normalize_url(self, url) -> str:
+        text = str(url or "").strip()
+        if not text:
+            return ""
+        parts = urlsplit(text)
+        if not parts.scheme or not parts.netloc:
+            return text
+        path = parts.path or ""
+        if path == "/":
+            path = ""
+        return urlunsplit((parts.scheme, parts.netloc, path, parts.query, parts.fragment)).strip()
 
     def _normalize_settings(self, settings: Dict) -> Dict:
         if not isinstance(settings, dict):
@@ -144,6 +163,8 @@ class DataManager:
         concurrency = max(1, min(concurrency, 32))
 
         desktop_alert_enabled = bool(settings.get("desktopAlertEnabled", True))
+        remember_product_filters_enabled = bool(settings.get("rememberProductFiltersEnabled", True))
+        stored_product_filters = self._normalize_stored_product_filters(settings.get("storedProductFilters", {}))
         randomize_refresh_interval = bool(settings.get("randomizeRefreshInterval", True))
         batch_refresh_enabled = bool(settings.get("batchRefreshEnabled", True))
         failure_backoff_enabled = bool(settings.get("failureBackoffEnabled", True))
@@ -166,6 +187,7 @@ class DataManager:
                 "id": alert_id,
                 "keyword": keyword,
                 "targetPrice": target_price,
+                "priceMode": self._normalize_alert_price_mode(alert.get("priceMode", "price")),
                 "stockStatus": self._normalize_alert_stock_status(alert.get("stockStatus", "any")),
                 "enabled": bool(alert.get("enabled", True)),
             })
@@ -174,6 +196,8 @@ class DataManager:
             "autoRefreshMinutes": interval,
             "refreshConcurrency": concurrency,
             "desktopAlertEnabled": desktop_alert_enabled,
+            "rememberProductFiltersEnabled": remember_product_filters_enabled,
+            "storedProductFilters": stored_product_filters,
             "randomizeRefreshInterval": randomize_refresh_interval,
             "batchRefreshEnabled": batch_refresh_enabled,
             "failureBackoffEnabled": failure_backoff_enabled,
@@ -181,17 +205,64 @@ class DataManager:
             "priceAlerts": alerts,
         }
 
+    def _normalize_stored_product_filters(self, value) -> Dict:
+        if not isinstance(value, dict):
+            value = {}
+
+        source = str(value.get("source", "") or "").strip()
+        stock = str(value.get("stock", "") or "").strip()
+        update_time = str(value.get("updateTime", "") or "").strip()
+        keyword = str(value.get("keyword", "") or "").strip()
+        price_display_mode = self._normalize_alert_price_mode(value.get("priceDisplayMode", "price"))
+        sort_field = "displayPrice" if str(value.get("sortField", "") or "").strip() == "displayPrice" else ""
+        sort_order = str(value.get("sortOrder", "") or "").strip()
+        if sort_order not in {"asc", "desc"}:
+            sort_order = ""
+        if not sort_field:
+            sort_order = ""
+
+        def normalize_number(raw) -> str:
+            text = str(raw or "").strip()
+            if not text:
+                return ""
+            try:
+                number = float(text)
+            except (TypeError, ValueError):
+                return ""
+            if number < 0:
+                return ""
+            if number.is_integer():
+                return str(int(number))
+            return str(number)
+
+        return {
+            "source": source,
+            "stock": stock if stock in PRODUCT_STOCK_FILTERS else "",
+            "updateTime": update_time if update_time in PRODUCT_UPDATE_TIME_FILTERS else "",
+            "min": normalize_number(value.get("min", "")),
+            "max": normalize_number(value.get("max", "")),
+            "keyword": keyword,
+            "priceDisplayMode": price_display_mode,
+            "sortField": sort_field,
+            "sortOrder": sort_order,
+        }
+
     def _normalize_alert_stock_status(self, value) -> str:
         status = str(value or "any").strip()
         allowed = {"any", "available", "in_stock", "low_stock", "out_of_stock"}
         return status if status in allowed else "any"
+
+    def _normalize_alert_price_mode(self, value) -> str:
+        mode = str(value or "price").strip()
+        return mode if mode in {"price", "unitPrice"} else "price"
 
     def _settings_alert_id(self, keyword: str, target_price: float, index: int) -> str:
         raw = f"{keyword}|{target_price}|{index}"
         return hashlib.md5(raw.encode("utf-8")).hexdigest()[:12]
 
     def _find_url_entry(self, url: str) -> Optional[Dict]:
-        return next((entry for entry in self.data["urls"] if entry["url"] == url), None)
+        normalized_url = self._normalize_url(url)
+        return next((entry for entry in self.data["urls"] if entry["url"] == normalized_url), None)
 
     def _legacy_source_product_id(self, product: Dict) -> str:
         raw = f"{product.get('source', '')}|{product.get('name', '')}|{product.get('price', '')}"
@@ -238,6 +309,8 @@ class DataManager:
                 "autoRefreshMinutes": settings["autoRefreshMinutes"],
                 "refreshConcurrency": settings["refreshConcurrency"],
                 "desktopAlertEnabled": settings["desktopAlertEnabled"],
+                "rememberProductFiltersEnabled": settings["rememberProductFiltersEnabled"],
+                "storedProductFilters": settings["storedProductFilters"].copy(),
                 "randomizeRefreshInterval": settings["randomizeRefreshInterval"],
                 "batchRefreshEnabled": settings["batchRefreshEnabled"],
                 "failureBackoffEnabled": settings["failureBackoffEnabled"],
@@ -254,23 +327,26 @@ class DataManager:
 
     def update_url(self, old_url: str, new_url: str, name: str) -> tuple[bool, str]:
         with self._lock:
-            entry = self._find_url_entry(old_url)
+            normalized_old_url = self._normalize_url(old_url)
+            normalized_new_url = self._normalize_url(new_url)
+            entry = self._find_url_entry(normalized_old_url)
             if not entry:
                 return False, "来源不存在"
-            if old_url != new_url and self._find_url_entry(new_url):
+            if normalized_old_url != normalized_new_url and self._find_url_entry(normalized_new_url):
                 return False, "该网址已存在"
-            entry["url"] = new_url
+            entry["url"] = normalized_new_url
             entry["name"] = name.strip()
             for product in self.data["products"]:
-                if product.get("source") == old_url:
-                    product["source"] = new_url
+                if self._normalize_url(product.get("source")) == normalized_old_url:
+                    product["source"] = normalized_new_url
             self.save()
             return True, ""
     
     def add_url(self, url: str, name: str = "") -> bool:
         """添加监控网址"""
         with self._lock:
-            entry = self._find_url_entry(url)
+            normalized_url = self._normalize_url(url)
+            entry = self._find_url_entry(normalized_url)
             if entry:
                 if name.strip():
                     entry["name"] = name.strip()
@@ -297,7 +373,7 @@ class DataManager:
     def remove_urls(self, urls: List[str]) -> int:
         """批量删除监控网址及关联商品，返回实际删除数量。"""
         with self._lock:
-            targets = {url for url in urls if url}
+            targets = {self._normalize_url(url) for url in urls if self._normalize_url(url)}
             if not targets:
                 return 0
 
@@ -437,7 +513,8 @@ class DataManager:
 
     def count_products_for_url(self, url: str) -> int:
         with self._lock:
-            return sum(1 for product in self.data["products"] if product.get("source") == url)
+            normalized_url = self._normalize_url(url)
+            return sum(1 for product in self.data["products"] if self._normalize_url(product.get("source")) == normalized_url)
 
     def get_source_options(self) -> List[Dict]:
         with self._lock:
@@ -459,11 +536,17 @@ class DataManager:
     def replace_products_for_url(self, url: str, products: List[Dict]) -> bool:
         """替换指定网址的商品数据，保留网址本身。"""
         with self._lock:
-            existing = [p for p in self.data["products"] if p.get("source") == url]
-            if self._product_snapshots(existing) == self._product_snapshots(products):
+            normalized_url = self._normalize_url(url)
+            normalized_products = []
+            for product in products:
+                normalized = product.copy()
+                normalized["source"] = normalized_url
+                normalized_products.append(normalized)
+            existing = [p for p in self.data["products"] if self._normalize_url(p.get("source")) == normalized_url]
+            if self._product_snapshots(existing) == self._product_snapshots(normalized_products):
                 return False
-            self.data["products"] = [p for p in self.data["products"] if p["source"] != url]
-            self.data["products"].extend(products)
+            self.data["products"] = [p for p in self.data["products"] if self._normalize_url(p.get("source")) != normalized_url]
+            self.data["products"].extend(normalized_products)
             self.save()
             return True
 
@@ -488,7 +571,8 @@ class DataManager:
     def clear_products_for_url(self, url: str):
         """删除指定网址下的全部商品。"""
         with self._lock:
-            self.data["products"] = [p for p in self.data["products"] if p["source"] != url]
+            normalized_url = self._normalize_url(url)
+            self.data["products"] = [p for p in self.data["products"] if self._normalize_url(p.get("source")) != normalized_url]
             self.save()
 
     def export_url_csv_text(self) -> str:
